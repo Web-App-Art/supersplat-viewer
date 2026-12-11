@@ -435,7 +435,7 @@ const publier = (opts) => {
     const journaux = join(staging, 'publication', 'journaux');
     const { optionsGpu, envSplat } = optionsSplat(opts);
     const st = splatTransformCommand();
-    const splat = (etape, args, code = CODES.calcul) => lancer({ journaux, etape, cmd: st.cmd, args: [...splatTransformOptions(), ...optionsGpu, ...args], code });
+    const splat = (etape, args, code = CODES.calcul) => lancer({ journaux, etape, cmd: st.cmd, args: [...st.prefixe, ...splatTransformOptions(), ...optionsGpu, ...args], code });
 
     const etat = { version: 1, outil: 'publier-scene.mjs', statut: 'en-cours', debut: maintenant(), sortie, sources: opts.sources, options: { titre: opts.titre, id: opts.id, sh: opts.sh, nuage: opts.nuage, carte: opts.carte, type: opts.type, iterations: opts.iterations } };
     const suivi = creerSuivi({ total: null, racine: () => staging, journaux });
@@ -470,14 +470,14 @@ const publier = (opts) => {
             const node = Number(process.versions.node.split('.')[0]);
             if (node < 22) throw new Echec(CODES.outils, `Node ${process.versions.node} : 22 ou plus attendu`);
             const version = splatTransformVersion();
-            if (!version) throw new Echec(CODES.outils, `splat-transform introuvable (${st.cmd}) : npm install dans le fork, ou npm install -g @playcanvas/splat-transform@${SPLAT_TRANSFORM_VERSION}`);
+            if (!version) throw new Echec(CODES.outils, `splat-transform introuvable (${[st.cmd, ...st.prefixe].join(' ')}) : npm install dans le fork, ou npm install -g @playcanvas/splat-transform@${SPLAT_TRANSFORM_VERSION}`);
             if (version !== SPLAT_TRANSFORM_VERSION && !opts.versionLibre) {
                 throw new Echec(CODES.outils, `splat-transform ${version} (${st.source}) : ${SPLAT_TRANSFORM_VERSION} attendu (lecteur .lcc et rendu .webp vérifiés sur cette version) ; --splat-transform-libre pour passer outre`);
             }
             if (opts.carte && !(disponible('cwebp', ['-version']) && disponible('dwebp', ['-version']))) {
                 throw new Echec(CODES.outils, 'cwebp / dwebp introuvables (paquet webp) : nécessaires à la carte, ou --sans-carte');
             }
-            const r = spawnSync(st.cmd, [...splatTransformOptions(), ...optionsGpu, '--list-gpus'], { encoding: 'utf-8' });
+            const r = spawnSync(st.cmd, [...st.prefixe, ...splatTransformOptions(), ...optionsGpu, '--list-gpus'], { encoding: 'utf-8' });
             const adaptateurs = `${r.stdout ?? ''}${r.stderr ?? ''}`.split('\n').filter(l => /^\s*\[\d+\]/.test(l)).map(l => l.trim());
             if (opts.gpu !== 'cpu' && !adaptateurs.length) suivi.avertir('outils', 'aucun adaptateur WebGPU vu par splat-transform : la compression va échouer ou passer par le processeur (30 fois plus lente)');
             if (adaptateurs.some(a => /llvmpipe|lavapipe|swiftshader/i.test(a)) && !adaptateurs.some(a => /nvidia|apple|amd|intel/i.test(a))) {
