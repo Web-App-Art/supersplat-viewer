@@ -6,7 +6,7 @@
 // sans oubli possible et avec un avancement lisible par le CRM.
 //
 //   node scripts/publier-scene.mjs <dossier des sources> --sortie <dossier de la scène> [options]
-//   node scripts/publier-scene.mjs carte <dossier de la scène> [--proposer [--type t]] [--garder-travail]
+//   node scripts/publier-scene.mjs carte <dossier de la scène> [--proposer [--type t] [--sans-construire]] [--garder-travail]
 //
 // Sources : un modèle .lcc ou .lcc2 (avec son dossier lcc-result) et, s'il y en
 // a un, un nuage .las ou .laz, cherchés dans le dossier (sous-dossiers compris).
@@ -56,7 +56,9 @@
 // « carte » : une fois levels.json relu et corrigé par un humain, lance
 // scene-map.mjs build (fonds de carte, murs, recalage) et écrit le bloc « map »
 // dans project.json ; --proposer refait d'abord la proposition (par exemple
-// avec un autre --type). Met etat.json à jour, mêmes lignes d'avancement.
+// avec un autre --type), --sans-construire s'arrête après elle (le CRM fait
+// alors vérifier la nouvelle proposition et sa pile de vues de dessus avant de
+// construire). Met etat.json à jour, mêmes lignes d'avancement.
 
 import { spawnSync } from 'child_process';
 import { closeSync, cpSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'fs';
@@ -97,6 +99,7 @@ const lireArguments = (argv) => {
         force: false,
         versionLibre: false,
         proposer: false,
+        construire: true,
         heightRef: null,
         lasOptions: null,
         gpu: null,
@@ -132,6 +135,7 @@ const lireArguments = (argv) => {
             case '--force': opts.force = true; break;
             case '--splat-transform-libre': opts.versionLibre = true; break;
             case '--proposer': opts.proposer = true; break;
+            case '--sans-construire': opts.construire = false; break;
             case '-h': case '--aide': case '--help': opts.aide = true; break;
             default:
                 if (a.startsWith('--')) throw new Echec(CODES.arguments, `option inconnue ${a}`);
@@ -771,16 +775,25 @@ const construireCarte = (opts) => {
     const etatPath = join(scene, 'etat.json');
     const projetPath = join(scene, 'project.json');
     const etat = existsSync(etatPath) ? JSON.parse(readFileSync(etatPath, 'utf-8')) : { version: 1 };
-    const suivi = creerSuivi({ total: opts.proposer ? 2 : 1, racine: () => scene, journaux });
+    const seulementProposer = opts.proposer && !opts.construire;
+    const suivi = creerSuivi({ total: opts.proposer && !seulementProposer ? 2 : 1, racine: () => scene, journaux });
     const { envSplat } = optionsSplat(opts);
     try {
         if (!existsSync(projetPath)) throw new Echec(CODES.arguments, `${projetPath} introuvable`);
+        if (!opts.construire && !opts.proposer) throw new Echec(CODES.arguments, '--sans-construire va avec --proposer');
         if (opts.proposer) {
             suivi.etape('carte-propose', () => {
                 lancer({ journaux, etape: 'carte-propose', cmd: process.execPath, args: [join(SCRIPTS, 'scene-map.mjs'), 'propose', projetPath, '--force', '--type', opts.type], code: CODES.carte, env: envSplat });
                 const levels = JSON.parse(readFileSync(join(scene, 'map', 'levels.json'), 'utf-8')).levels;
                 return { niveaux: levels.map(l => ({ id: l.id, name: l.name, floor: l.floor, keep: l.keep, ...(l.raison ? { raison: l.raison } : {}) })) };
             });
+        }
+        if (seulementProposer) {
+            etat.carte = { statut: 'proposee', le: maintenant(), a_faire: 'relire la proposition, puis publier-scene.mjs carte <dossier>' };
+            etat.etapes = [...(etat.etapes ?? []), ...suivi.etapes];
+            writeFileSync(etatPath, `${JSON.stringify(etat, null, 2)}\n`);
+            emettre({ type: 'termine', statut: 'ok', duree_s: suivi.duree(), sortie: scene, etat: etatPath });
+            return 0;
         }
         const details = suivi.etape('carte-build', () => {
             if (!existsSync(join(scene, 'map', 'levels.json'))) throw new Echec(CODES.carte, 'pas de map/levels.json : proposer d\'abord (carte --proposer)');

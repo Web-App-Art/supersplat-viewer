@@ -429,3 +429,20 @@ export const levelBounds = (s, floor, { from = 0.3, to = 2.0, margin = 1.0 } = {
     const [n0, n1] = percentiles(s.N, [0.5, 99.5], mask);
     return [round(e0 - margin, 1), round(n0 - margin, 1), round(e1 + margin, 1), round(n1 + margin, 1)];
 };
+
+// --- pile de vues de dessus (CRM, 11/12/2026) ---------------------------------
+
+// Hauteurs de la pile : multiples du pas, du bas au haut des splats (1 % et
+// 99 %), et des sols détectés à ± 1 m ; le pas double tant qu'il y a trop
+// d'images. Pur : testé à part.
+export const hauteursPile = (bas, haut, pas = 0.25, max = 80) => {
+    if (!(Number.isFinite(bas) && Number.isFinite(haut) && haut >= bas)) return { pas, hauteurs: [] };
+    let p = pas;
+    while (Math.floor(haut / p) - Math.ceil(bas / p) + 1 > max) p *= 2;
+    const hauteurs = [];
+    for (let k = Math.ceil(bas / p); k <= Math.floor(haut / p); k++) hauteurs.push(Math.round(k * p * 1000) / 1000);
+    return { pas: p, hauteurs };
+};
+
+// Nom de fichier d'une hauteur : centimètres signés sur 5 caractères (h-0350, h0025).
+export const fichierPile = h => `h${Math.round(h * 100) < 0 ? '-' : ''}${String(Math.abs(Math.round(h * 100))).padStart(4, '0')}.webp`;
