@@ -297,9 +297,23 @@ const controlerOrientation = (bound, boite) => {
     const couche = round((ecart(produits.y, axes.N) + ecart(produits.z, axes.H)) / 2, 3);
     const retourne = round(ecart(produits.y, axes.H), 3);
     const juste = round((ecarts['−y'] + ecarts.z) / 2, 3);
-    const ok = Math.max(...Object.values(ecarts)) <= 0.2 && juste < couche && ecarts['−y'] < retourne;
+    const proche = Math.max(...Object.values(ecarts)) <= 0.2;
+    // Une grande scène extérieure peut annoncer une emprise bien plus large que les splats produits
+    // (points épars lointains déclarés dans le .lcc2) : Tourtour, 60 à 75 m de moins vers l'ouest et
+    // le sud, écart 0,213 en N pour une orientation juste. On accepte aussi une emprise produite
+    // CONTENUE dans celle du modèle (2 % ou 1 m de tolérance par borne) qui en couvre au moins la
+    // moitié sur chaque axe, la hauteur restant proche : un modèle couché ou retourné ne tient pas
+    // dans la boîte, les contrôles couché / retourné ci-dessous restent exigés.
+    const contenu = Object.entries(attendu).every(([p, a]) => {
+        const [b0, b1] = axes[a], [p0, p1] = produits[p];
+        const tolerance = Math.max(1, 0.02 * (b1 - b0));
+        return p0 >= b0 - tolerance && p1 <= b1 + tolerance && (p1 - p0) / Math.max(5, b1 - b0) >= 0.5;
+    });
+    const ok = (proche || (contenu && ecarts['−y'] <= 0.2)) && juste < couche && ecarts['−y'] < retourne;
     return {
         ok,
+        proche,
+        contenu,
         ecarts,
         couche,
         retourne,
@@ -570,6 +584,7 @@ const publier = (opts) => {
             if (!c.ok) {
                 throw new Echec(CODES.controle, `orientation fausse : emprise produite x ${c.emprise.x.join('…')}, y ${c.emprise.y.join('…')}, z ${c.emprise.z.join('…')} ; attendu x = E ${c.modele.E.join('…')}, y = −H ${c.modele.H.map(v => -v).reverse().join('…')}, z = N ${c.modele.N.join('…')} (écarts ${JSON.stringify(c.ecarts)}, couché ${c.couche}, retourné ${c.retourne})`);
             }
+            if (!c.proche) suivi.avertir('orientation', `emprise produite plus petite que celle annoncée par le modèle (écarts ${JSON.stringify(c.ecarts)}) : orientation juste, points épars lointains probablement écartés ; à vérifier dans la visite`);
             return c;
         });
 
