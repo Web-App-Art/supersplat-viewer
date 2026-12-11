@@ -185,7 +185,7 @@ const crc32 = (buf) => {
     return (c ^ 0xffffffff) >>> 0;
 };
 
-// Encodeur PNG minimal : 8 bits, gris (1 canal) ou gris + alpha (2 canaux).
+// Encodeur PNG minimal : 8 bits, gris (1 canal), gris + alpha (2 canaux) ou RVBA (4 canaux).
 const writePng = (path, width, height, channels, pixels) => {
     const chunk = (type, data) => {
         const out = Buffer.alloc(12 + data.length);
@@ -199,7 +199,7 @@ const writePng = (path, width, height, channels, pixels) => {
     ihdr.writeUInt32BE(width, 0);
     ihdr.writeUInt32BE(height, 4);
     ihdr[8] = 8;
-    ihdr[9] = channels === 1 ? 0 : 4;
+    ihdr[9] = channels === 1 ? 0 : channels === 4 ? 6 : 4;
     const raw = Buffer.alloc((width * channels + 1) * height);
     for (let y = 0; y < height; y++) {
         raw[y * (width * channels + 1)] = 0;
@@ -235,12 +235,20 @@ const readWebp = (path) => {
     return { width: field('WIDTH'), height: field('HEIGHT'), rgba: data.subarray(end + 7) };
 };
 
+// ⚠️ Sous Windows, cwebp lit ses entrées par WIC, qui ne connaît pas le PAM (« BITSTREAM_ERROR »,
+// carte en échec code 7 sur le poste du bureau) : on lui passe un PNG RVBA. dwebp écrit toujours le PAM.
 const writeWebp = (path, width, height, rgba) => {
-    const pam = `${path}.pam`;
-    const head = `P7\nWIDTH ${width}\nHEIGHT ${height}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n`;
-    writeFileSync(pam, Buffer.concat([Buffer.from(head, 'latin1'), rgba]));
-    run('cwebp', ['-quiet', '-q', String(PHOTO_QUALITY), '-alpha_q', '100', '-m', '6', pam, '-o', path]);
-    rmSync(pam, { force: true });
+    let entree;
+    if (process.platform === 'win32') {
+        entree = `${path}.png`;
+        writePng(entree, width, height, 4, rgba);
+    } else {
+        entree = `${path}.pam`;
+        const head = `P7\nWIDTH ${width}\nHEIGHT ${height}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n`;
+        writeFileSync(entree, Buffer.concat([Buffer.from(head, 'latin1'), rgba]));
+    }
+    run('cwebp', ['-quiet', '-q', String(PHOTO_QUALITY), '-alpha_q', '100', '-m', '6', entree, '-o', path]);
+    rmSync(entree, { force: true });
 };
 
 // Emprise des splats d'une tranche (sol − 0,2 à sol + coupe ; tout en vue
