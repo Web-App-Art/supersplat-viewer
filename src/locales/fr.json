@@ -613,6 +613,7 @@
     "artlight.nav.fly": "Drone",
     "artlight.tools.area": "Surface",
     "tooltip.artlight-quality": "Qualité d'affichage",
+    "artlight.scene.too-heavy": "Cette visite est trop lourde pour un téléphone ({count} millions de points à charger d'emblée). Ouvrez-la sur un ordinateur.",
     "artlight.quality.label": "Qualité d'affichage",
     "artlight.quality.auto": "Auto",
     "artlight.quality.standard": "Standard",

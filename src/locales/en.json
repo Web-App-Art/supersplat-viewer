@@ -613,6 +613,7 @@
     "artlight.nav.fly": "Drone",
     "artlight.tools.area": "Area",
     "tooltip.artlight-quality": "Display quality",
+    "artlight.scene.too-heavy": "This tour is too heavy for a phone ({count} million points to load at once). Please open it on a computer.",
     "artlight.quality.label": "Display quality",
     "artlight.quality.auto": "Auto",
     "artlight.quality.standard": "Standard",

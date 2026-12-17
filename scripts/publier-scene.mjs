@@ -78,6 +78,22 @@ class Echec extends Error {
     }
 }
 
+// Au-delà, le visualisateur ne charge pas la scène sur téléphone
+// (MOBILE_COARSEST_LIMIT de src/viewer.ts : la Bergerie, trois niveaux
+// identiques de 10 M splats, faisait recharger Safari iOS en boucle).
+const GROSSIER_MOBILE_MAX = 3000000;
+
+// Splats de chaque niveau de détail d'un lod-meta.json, du plus fin au plus grossier.
+const splatsParNiveau = (meta) => {
+    const comptes = new Array(meta.lodLevels ?? 0).fill(0);
+    const parcourir = (noeud) => {
+        if (noeud.children) noeud.children.forEach(parcourir);
+        for (const [niveau, l] of Object.entries(noeud.lods ?? {})) comptes[Number(niveau)] += l.count ?? 0;
+    };
+    if (meta.tree) parcourir(meta.tree);
+    return comptes;
+};
+
 const round = (v, d = 2) => Math.round(v * 10 ** d) / 10 ** d;
 const maintenant = () => new Date().toISOString();
 const dire = message => process.stderr.write(`${message}\n`);
@@ -549,7 +565,15 @@ const publier = (opts) => {
             splat('splats-lod', ['-w', '-i', String(opts.iterations), '--lod-chunk-count', '128', ...entrees, lodMeta]);
             const meta = JSON.parse(readFileSync(lodMeta, 'utf-8'));
             if (!meta.count) throw new Echec(CODES.controle, 'lod-meta.json sans aucun splat');
-            return { splats: meta.count, niveaux: meta.lodLevels };
+            const parNiveau = splatsParNiveau(meta);
+            const grossier = parNiveau[parNiveau.length - 1] ?? 0;
+            if (parNiveau.length > 1 && grossier >= parNiveau[0]) {
+                throw new Echec(CODES.controle, `niveaux de détail sans réduction (${parNiveau.join(', ')} splats) : le niveau le plus grossier vaut le plus fin`);
+            }
+            if (grossier > GROSSIER_MOBILE_MAX) {
+                suivi.avertir('splats-lod', `niveau le plus grossier de ${round(grossier / 1e6, 1)} M splats : la visite ne s'ouvrira pas sur téléphone (limite ${GROSSIER_MOBILE_MAX / 1e6} M)`);
+            }
+            return { splats: meta.count, niveaux: meta.lodLevels, parNiveau };
         });
 
         // 4. ciel : conversion directe du niveau le plus grossier, qui l'écrit dans env/

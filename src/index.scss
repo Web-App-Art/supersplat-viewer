@@ -119,6 +119,22 @@ button {
 
 /* loadingWrap */
 
+// ARTLIGHT : scène trop lourde pour un téléphone (ui.ts).
+#tooHeavy {
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: min(380px, calc(100vw - 32px));
+    padding: 16px;
+    border-radius: 8px;
+    background: rgba(0, 0, 0, 0.75);
+    color: $clr-text-light;
+    font-size: 16px;
+    line-height: 1.4;
+    text-align: center;
+}
+
 #loadingWrap {
     position: fixed;
     bottom: 120px;

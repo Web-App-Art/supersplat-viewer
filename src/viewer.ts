@@ -41,7 +41,7 @@ import { DebugPanel } from './debug';
 import { Equipements } from './equipements'; // ARTLIGHT
 import { FlatnessTool } from './flatness-tool'; // ARTLIGHT
 import { InputController } from './input-controller';
-import { InteriorSwitch } from './interior'; // ARTLIGHT (TKT-272)
+import { InteriorSwitch, coarsestCount } from './interior'; // ARTLIGHT (TKT-272)
 import { MeasureTool } from './measure-tool'; // ARTLIGHT
 import { MeshDebugOverlay } from './mesh-debug-overlay';
 import { MiniMap } from './minimap'; // ARTLIGHT (TKT-268)
@@ -97,6 +97,14 @@ const rendererTable: Record<Config['renderer'], number> = {
 // head turning less than 90 degrees brought the coarse detail chosen for behind it into view
 const lodBehindPenalty = 5;
 const lodUpdateAngle = 90;
+
+// ARTLIGHT : au-delà de ce nombre de splats au niveau le plus grossier, un
+// téléphone ne charge pas la scène. L'aperçu demande ce niveau en entier avant
+// tout budget : la Bergerie (trois niveaux identiques de 10 M splats, 127 Mo
+// chacun) faisait tuer l'onglet par iOS vers 60 %, et Safari rechargeait la
+// page, en boucle. Les scènes publiées ont 0,6 M au plus à ce niveau (maison-nico) ;
+// le budget mobile le plus haut est de 2 M (quality.ts).
+const MOBILE_COARSEST_LIMIT = 3000000;
 
 type GSplatOctreeResourceLike = {
     octree?: {
@@ -551,6 +559,21 @@ class Viewer {
 
         // debug colorize lods (baked into the work buffer: set before streaming starts)
         gsplat.debug = config.colorize ? GSPLAT_DEBUG_LOD : GSPLAT_DEBUG_NONE;
+
+        // ARTLIGHT : sur téléphone, une scène dont le niveau le plus grossier
+        // dépasse MOBILE_COARSEST_LIMIT n'est pas chargée (message à la place).
+        if (platform.mobile) {
+            gsplatLoad.then((entity) => {
+                const octree = (entity.gsplat?.resource as { octree?: unknown } | null)?.octree;
+                const count = octree ? coarsestCount(octree) : 0;
+                if (count > MOBILE_COARSEST_LIMIT) {
+                    // Désactivé avant la première image : rien n'est streamé.
+                    entity.enabled = false;
+                    console.warn(`Niveau le plus grossier de ${count} splats : trop lourd pour un téléphone, scène non chargée.`);
+                    events.fire('scene:tooHeavy', count);
+                }
+            }, () => {});
+        }
 
         // ARTLIGHT (TKT-280) : aperçu au niveau le plus grossier dès que le
         // modèle est créé (amont #288), sans attendre le ciel ni la collision :

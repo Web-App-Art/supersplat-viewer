@@ -356,6 +356,19 @@ const initUI = (global: Global) => {
         }
     });
 
+    // ARTLIGHT : scène trop lourde pour un téléphone (voir viewer.ts),
+    // plutôt qu'un onglet tué par le système et rechargé en boucle.
+    // Toute l'interface est masquée (barre de chargement, commandes, joystick) :
+    // sans scène, il n'y a rien à piloter.
+    events.on('scene:tooHeavy', (count: number) => {
+        dom.ui.classList.add('hidden');
+        const message = document.createElement('div');
+        message.id = 'tooHeavy';
+        message.textContent = localize('artlight.scene.too-heavy')
+        .replace('{count}', (count / 1000000).toLocaleString(undefined, { maximumFractionDigits: 1 }));
+        document.body.appendChild(message);
+    });
+
     // Hide loading bar once loaded
     events.on('loaded:changed', () => {
         document.getElementById('loadingWrap').classList.add('hidden');
