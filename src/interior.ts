@@ -449,5 +449,5 @@ class InteriorSwitch {
     }
 }
 
-export { InteriorSwitch, findShownGsplat, releaseWorkBufferModifier, volumeSignedDistance };
+export { InteriorSwitch, coarsestCount, findShownGsplat, releaseWorkBufferModifier, volumeSignedDistance };
 export type { InteriorContents };
