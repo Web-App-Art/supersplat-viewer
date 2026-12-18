@@ -45,7 +45,7 @@ type Config = {
     ministats: boolean;
     colorize: boolean;                          // render with LOD colorization
     fullload: boolean;                          // load all streaming LOD data before first frame
-    aa: boolean;                                // render with antialiasing
+    aa?: boolean;                               // ?aa : compensation d'anticrénelage forcée (sinon celle du fichier)
     // ARTLIGHT (TKT-282) : rendu stochastique de l'amont (1.36), WebGPU seulement, à l'essai.
     stochastic: boolean;                        // ?stochastic : splats non triés, accumulés d'une image à l'autre
     splatSource?: 'workbuffer' | 'direct';      // réglage de développement du rendu stochastique (amont)

@@ -47,7 +47,7 @@ declare module 'playcanvas/scripts/esm/xr/xr-navigation.mjs' {
         groundHeight: number;
         maxTeleportDistance: number;
         castRay: ((start: pc.Vec3, end: pc.Vec3) => pc.Vec3 | null) | null;
-        _currentGroundY: number;
+        currentGroundHeight: number;
     }
     export { XrNavigation };
 }

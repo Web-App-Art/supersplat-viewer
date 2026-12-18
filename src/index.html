@@ -67,7 +67,9 @@
                 ministats: url.searchParams.has('ministats'),
                 colorize: url.searchParams.has('colorize'),
                 renderer,
-                aa: url.searchParams.has('aa'),
+                aa: url.searchParams.has('aa')
+                    ? ['', '1', 'true', 'enable'].includes(url.searchParams.get('aa'))
+                    : undefined,
                 // ARTLIGHT (TKT-282) : rendu stochastique (WebGPU), à l'essai.
                 stochastic: url.searchParams.has('stochastic'),
                 splatSource: url.searchParams.get('splatSource') ?? undefined,

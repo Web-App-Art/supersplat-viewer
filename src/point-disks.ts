@@ -84,18 +84,20 @@ const loosePattern = (text: string) => new RegExp(text.trim().split(/\s+/)
 .map(word => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
 .join('\\s+'));
 
-const GLSL_SEARCH = loosePattern(`    mediump float A = dot(gaussianUV, gaussianUV);
-    if (A > 1.0) {
+// Depuis le moteur 2.24, le chunk calcule d'abord un cœur plein pour une
+// opacité supérieure à 1 (`peak`) puis teste `A` : on remplace le test et
+// l'opacité, pas le calcul de `A`. Un nuage de points n'a pas d'opacité
+// supérieure à 1, `A` y reste la distance au centre.
+const GLSL_SEARCH = loosePattern(`    if (A > 1.0) {
         discard;
     }
-    mediump float alpha = normExp(A) * gaussianColor.a;`);
+    mediump float alpha = normExp(A) * peak;`);
 
-const glslReplacement = (radius: string) => `    mediump float A = dot(gaussianUV, gaussianUV);
-    #if defined(SHADOW_PASS) || defined(PICK_PASS) || defined(PREPASS_PASS)
+const glslReplacement = (radius: string) => `    #if defined(SHADOW_PASS) || defined(PICK_PASS) || defined(PREPASS_PASS)
         if (A > 1.0) {
             discard;
         }
-        mediump float alpha = normExp(A) * gaussianColor.a;
+        mediump float alpha = normExp(A) * peak;
     #else
         float uvPerPx = max(length(vec2(dFdx(gaussianUV.x), dFdy(gaussianUV.x))), 1e-6);
         float discRadius = pointDiscMaxPx > 0.0 ? min(${radius}, pointDiscMaxPx * uvPerPx) : ${radius};
@@ -103,21 +105,19 @@ const glslReplacement = (radius: string) => `    mediump float A = dot(gaussianU
         if (coverage <= 0.0) {
             discard;
         }
-        mediump float alpha = coverage * gaussianColor.a;
+        mediump float alpha = coverage * peak;
     #endif`;
 
-const WGSL_SEARCH = loosePattern(`    let A: half = dot(gaussianUV, gaussianUV);
-    if (A > half(1.0)) {
+const WGSL_SEARCH = loosePattern(`    if (A > half(1.0)) {
         discard;
     }
-    var alpha: half = normExp(A) * gaussianColor.a;`);
+    var alpha: half = normExp(A) * peak;`);
 
-const wgslReplacement = (radius: string) => `    let A: half = dot(gaussianUV, gaussianUV);
-    #if defined(SHADOW_PASS) || defined(PICK_PASS) || defined(PREPASS_PASS)
+const wgslReplacement = (radius: string) => `    #if defined(SHADOW_PASS) || defined(PICK_PASS) || defined(PREPASS_PASS)
         if (A > half(1.0)) {
             discard;
         }
-        var alpha: half = normExp(A) * gaussianColor.a;
+        var alpha: half = normExp(A) * peak;
     #else
         let discUv = vec2f(gaussianUV);
         let uvPerPx = max(length(vec2f(dpdx(discUv.x), dpdy(discUv.x))), 1e-6);
@@ -126,7 +126,7 @@ const wgslReplacement = (radius: string) => `    let A: half = dot(gaussianUV, g
         if (coverage <= 0.0) {
             discard;
         }
-        var alpha: half = half(coverage) * gaussianColor.a;
+        var alpha: half = half(coverage) * peak;
     #endif`;
 
 // Plafond du rayon à l'écran, en pixels du rendu (0 = sans limite), posé à

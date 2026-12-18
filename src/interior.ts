@@ -113,7 +113,7 @@ const coarsestCount = (octree: any): number => {
 
 /**
  * Le modèle affiche-t-il les niveaux de détail voulus autour de la caméra ?
- * Lit l'état interne du moteur (PlayCanvas 2.20, vérifié en 2.23) : plage de LOD prise en
+ * Lit l'état interne du moteur (PlayCanvas 2.20, revu pour la 2.25) : plage de LOD prise en
  * compte, aucun fichier en attente (préchargement des niveaux plus fins
  * compris), aucun nœud en attente de son niveau.
  *
@@ -128,13 +128,20 @@ const lodReady = (global: Global, comp: GSplatComponent): boolean | null => {
         let result: boolean | null = null;
         director?.camerasMap?.forEach((cameraData: any) => {
             cameraData.layersMap?.forEach((layerData: any) => {
-                const inst = layerData.gsplatManager?.world?._octreeInstances?.get(placement);
+                const world = layerData.gsplatManager?.world;
+                const inst = world?._octreeInstances?.get(placement);
                 if (!inst) return;
+                // Moteur 2.24 et plus : les files pendingDecrements et
+                // pendingVisibleAdds n'existent plus (coupe de l'arbre) ;
+                // l'attente d'un nouveau calcul des niveaux se lit sur le
+                // monde (awaitingLodUpdate) et sur l'instance (needsLodUpdate),
+                // comme le fait le moteur avant son événement frame:ready.
                 const ready = inst.rangeMin === Math.min(comp.lodRangeMin, inst.octree.lodLevels - 1) &&
                     inst.pending.size === 0 &&
                     inst.prefetchPending.size === 0 &&
-                    inst.pendingDecrements.size === 0 &&
-                    inst.pendingVisibleAdds.size === 0;
+                    !inst.needsLodUpdate &&
+                    !world.awaitingLodUpdate &&
+                    world.currentVersion === world.lastWorldStateVersion;
                 result = (result ?? true) && ready;
             });
         });
