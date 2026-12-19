@@ -131,15 +131,17 @@ const PASS_GUARD = '#if defined(GSPLAT_OVERDRAW) && !defined(PICK_PASS) && !defi
 const GLSL_SEARCH = /#ifdef\s+GSPLAT_OVERDRAW(\s+float\s+t\s*=)/;
 const WGSL_SEARCH = /#ifdef\s+GSPLAT_OVERDRAW(\s+let\s+t\s*:\s*f32\s*=)/;
 
-// Opacité multipliée par le poids de la distance.
-const GLSL_ALPHA_SEARCH = /clr\.a\s*\*=\s*\(1\.0\s*\/\s*32\.0\)\s*\*\s*colorRampIntensity\s*;/;
-const GLSL_ALPHA = 'clr.a *= (1.0 / 32.0) * colorRampIntensity * min(pow(xrayDepthRef / max(-center.view.z, 0.05), xrayDepthPower), xrayDepthMax);';
-const WGSL_ALPHA_SEARCH = /clr\.a\s*=\s*clr\.a\s*\*\s*half\(1\.0\s*\/\s*32\.0\)\s*\*\s*half\(uniform\.colorRampIntensity\)\s*;/;
-const WGSL_ALPHA = 'clr.a = clr.a * half(1.0 / 32.0) * half(uniform.colorRampIntensity * min(pow(uniform.xrayDepthRef / max(-center.view.z, 0.05), uniform.xrayDepthPower), uniform.xrayDepthMax));';
+// Opacité multipliée par le poids de la distance. Depuis le moteur 2.24,
+// l'opacité est d'abord plafonnée à 1 (`min(clr.a, 1.0)`) : les splats à
+// cœur plein portent une opacité supérieure à 1.
+const GLSL_ALPHA_SEARCH = /clr\.a\s*=\s*min\(\s*clr\.a\s*,\s*1\.0\s*\)\s*\*\s*\(1\.0\s*\/\s*32\.0\)\s*\*\s*colorRampIntensity\s*;/;
+const GLSL_ALPHA = 'clr.a = min(clr.a, 1.0) * (1.0 / 32.0) * colorRampIntensity * min(pow(xrayDepthRef / max(-center.view.z, 0.05), xrayDepthPower), xrayDepthMax);';
+const WGSL_ALPHA_SEARCH = /clr\.a\s*=\s*min\(\s*clr\.a\s*,\s*half\(1\.0\)\s*\)\s*\*\s*half\(1\.0\s*\/\s*32\.0\)\s*\*\s*half\(uniform\.colorRampIntensity\)\s*;/;
+const WGSL_ALPHA = 'clr.a = min(clr.a, half(1.0)) * half(1.0 / 32.0) * half(uniform.colorRampIntensity * min(pow(uniform.xrayDepthRef / max(-center.view.z, 0.05), uniform.xrayDepthPower), uniform.xrayDepthMax));';
 
 // Rendu hybride (WebGPU) : même loi, sur la profondeur déjà calculée.
-const HYBRID_ALPHA_SEARCH = /let\s+outAlpha\s*=\s*alpha\s*\*\s*half\(1\.0\s*\/\s*32\.0\)\s*\*\s*half\(uniform\.colorRampIntensity\)\s*;/;
-const HYBRID_ALPHA = 'let outAlpha = alpha * half(1.0 / 32.0) * half(uniform.colorRampIntensity * min(pow(uniform.xrayDepthRef / max(viewDepth, 0.05), uniform.xrayDepthPower), uniform.xrayDepthMax));';
+const HYBRID_ALPHA_SEARCH = /let\s+outAlpha\s*=\s*min\(\s*alpha\s*,\s*half\(1\.0\)\s*\)\s*\*\s*half\(1\.0\s*\/\s*32\.0\)\s*\*\s*half\(uniform\.colorRampIntensity\)\s*;/;
+const HYBRID_ALPHA = 'let outAlpha = min(alpha, half(1.0)) * half(1.0 / 32.0) * half(uniform.colorRampIntensity * min(pow(uniform.xrayDepthRef / max(viewDepth, 0.05), uniform.xrayDepthPower), uniform.xrayDepthMax));';
 
 const GLSL_UNIFORM_SEARCH = /uniform\s+float\s+colorRampIntensity\s*;/;
 const GLSL_UNIFORMS = 'uniform float colorRampIntensity;\n    uniform float xrayDepthRef;\n    uniform float xrayDepthPower;\n    uniform float xrayDepthMax;';

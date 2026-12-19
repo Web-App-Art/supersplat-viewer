@@ -335,7 +335,7 @@ class Viewer {
         this.configureCamera(settings);
 
         // ARTLIGHT (TKT-282) : rendu stochastique de l'amont (src/render, copié
-        // de la 1.37.0 sans modification), à l'essai avec ?stochastic, en
+        // de la 1.44.0 sans modification), à l'essai avec ?stochastic, en
         // WebGPU seulement. Créé avant la première image pour couper le rendu
         // du moteur dès que celui-ci le crée ; le moteur garde les LOD, le
         // streaming et le work buffer (bascule et surbrillances comprises).
@@ -353,8 +353,16 @@ class Viewer {
             if (!StochasticSplatRenderer.cacheFits(graphicsDevice, budget)) {
                 console.warn(`Rendu stochastique : ${maxBudget} M splats dépassent la limite de stockage de ce GPU ; rendu trié.`);
             } else if (worldLayer) {
+                // Amont 1.38 (#330) : sur téléphone, couverture par
+                // ensembles de pixels entrelacés, comme le fait la 1.44.
+                // La source « direct », défaut de l'amont depuis la 1.38, lit
+                // les fichiers sans passer par le work buffer : les
+                // modificateurs (surbrillance, tranche de la Coupe, modèle
+                // masqué de la bascule) n'y agiraient plus. Le fork garde
+                // donc le work buffer, sauf &splatSource=direct.
                 this.splatRenderer = new StochasticSplatRenderer(app, camera.camera, worldLayer, {
-                    source: config.splatSource,
+                    source: config.splatSource ?? 'workbuffer',
+                    mode: platform.mobile ? 'mobile' : 'pixel',
                     variant: config.variant
                 });
                 // Un modificateur de work buffer (surbrillance, tranche de la
@@ -440,7 +448,10 @@ class Viewer {
             const dist = vec.dot(cameraEntity.forward);
 
             const far = Math.max(dist + boundRadius, 1e-2);
-            const near = Math.max(dist - boundRadius, far / (1024 * 16));
+            // amont #355 : plancher du plan proche borné à 1 cm. Quelques
+            // splats égarés loin de la scène étirent sa boîte, et far / 16k
+            // coupait alors les nœuds chargés juste devant la caméra.
+            const near = Math.max(dist - boundRadius, Math.min(far / (1024 * 16), 0.01));
 
             cameraEntity.camera.farClip = far;
             cameraEntity.camera.nearClip = Math.min(1.0, near);
@@ -546,6 +557,8 @@ class Viewer {
         gsplat.lodBehindPenalty = lodBehindPenalty;
         gsplat.minContribution = 1;
         gsplat.alphaClip = 1 / 255;
+        // amont #352 : sans ?aa, le moteur (2.24 et plus) suit le mode
+        // d'entraînement que chaque fichier déclare (lod-meta.json).
         gsplat.antiAlias = config.aa;
 
         // ARTLIGHT (TKT-273) : en attendant le niveau voulu, le moteur montre

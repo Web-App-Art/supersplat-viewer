@@ -30,18 +30,10 @@ const FLOOR_SEARCH = 100;
 const MAX_EYE_HEIGHT = 2.5;
 const EYE_HEIGHT = 1.6;
 
-// Surface où l'arc de téléportation se pose : normale à moins de 53° de la
-// verticale, marches et pentes comprises (une arête de voxels donne 0,71).
-const FLOOR_NORMAL_Y = 0.6;
-
 // Portée de la téléportation, à vol d'oiseau depuis les pieds (10 m dans le
 // moteur) : depuis une vue aérienne, l'arc doit pouvoir descendre jusqu'au
 // sol. Sur un sol plat, la vitesse de l'arc limite déjà le saut à 7 m environ.
 const MAX_TELEPORT_DISTANCE = 30;
-
-// Arc arrêté par un mur ou un plafond : il se pose au sol, à cette distance
-// du mur, côté visiteur.
-const WALL_STEP_BACK = 0.3;
 
 // AR : maquette réduite jusqu'au 1/100 (un bâtiment de 30 m tient sur 30 cm),
 // jamais agrandie au-delà de la taille réelle.
@@ -126,6 +118,13 @@ const initXr = (global: Global, sceneRoot: Entity) => {
     const rayDir = new Vec3();
     const rayHit = new Vec3();
 
+    // Moteur 2.25 : castRay rend le premier point touché, murs et plafonds
+    // compris. C'est la navigation du moteur qui cherche où poser les pieds
+    // (au sol sous le point touché, à 20 cm d'un mur, jamais sous un plafond
+    // plus bas que la tête), et qui s'en sert aussi pour suivre le sol en
+    // déplacement continu : marches, pentes, et arrêt devant un mur. Le fork
+    // faisait lui-même le pas en arrière devant un mur ; rendre un sol à la
+    // place du mur ferait maintenant traverser les murs en marchant.
     const castRay = (start: Vec3, end: Vec3): Vec3 | null => {
         rayDir.sub2(end, start);
         const length = rayDir.length();
@@ -133,18 +132,7 @@ const initXr = (global: Global, sceneRoot: Entity) => {
         rayDir.mulScalar(1 / length);
 
         const hit = collision.queryRay(start.x, start.y, start.z, rayDir.x, rayDir.y, rayDir.z, length);
-        if (!hit) return null;
-        if (collision.querySurfaceNormal(hit.x, hit.y, hit.z, rayDir.x, rayDir.y, rayDir.z).ny >= FLOOR_NORMAL_Y) {
-            return rayHit.set(hit.x, hit.y, hit.z);
-        }
-
-        // Mur ou plafond : l'arc ne le traverse pas, il se pose à son pied.
-        const horizontal = Math.hypot(rayDir.x, rayDir.z);
-        if (horizontal < 1e-3) return null;
-        const x = hit.x - rayDir.x / horizontal * WALL_STEP_BACK;
-        const z = hit.z - rayDir.z / horizontal * WALL_STEP_BACK;
-        const floor = collision.queryRay(x, hit.y - 0.05, z, 0, -1, 0, FLOOR_SEARCH);
-        return floor ? rayHit.set(floor.x, floor.y, floor.z) : null;
+        return hit ? rayHit.set(hit.x, hit.y, hit.z) : null;
     };
 
     xr.on('start', () => {
@@ -183,9 +171,9 @@ const initXr = (global: Global, sceneRoot: Entity) => {
         navigation.groundHeight = feetY;
         // Sol sous les pieds, dont la téléportation garde la hauteur relative :
         // le premier saut pose les pieds sur la surface visée, même depuis une
-        // vue aérienne. Champ privé du script, que le moteur ne pose qu'à son
-        // initialisation.
-        navigation._currentGroundY = feetY;
+        // vue aérienne. Accesseur public depuis le moteur 2.25 (le champ privé
+        // _currentGroundY avant).
+        navigation.currentGroundHeight = feetY;
 
         // AR : la maquette se déplace à deux mains. Téléportation et manettes
         // décaleraient le visiteur, donc la maquette par rapport à la table.

@@ -35,6 +35,7 @@ import { initPoster, initUI } from './ui';
 import { Viewer } from './viewer';
 import type { InteriorLoad } from './viewer';
 import { initXr } from './xr';
+import { registerZstdDecoder } from './zstd-decoder'; // ARTLIGHT : amont #361
 import { version as appVersion } from '../package.json';
 
 // ARTLIGHT (TKT-278) : collision du drone coupée ou rétablie. Le choix vaut
@@ -109,21 +110,37 @@ const contentName = (contentUrl: string) => new URL(contentUrl, location.href).p
 // télécharger deux fois (la production interdit le cache, la deuxième
 // requête repart sur le réseau). index.html applique la même règle au
 // contenu principal.
-const prefetchContent = (contentUrl: string) => (contentName(contentUrl).toLowerCase() === 'lod-meta.json' ? null : fetch(contentUrl));
+// Amont #361 : les lecteurs .lcc2 et .spz du moteur téléchargent eux aussi
+// leur fichier (le lecteur spz ne lit pas une réponse préchargée).
+const isPrefetchable = (contentUrl: string) => {
+    const name = contentName(contentUrl).toLowerCase();
+    return name !== 'lod-meta.json' && !name.endsWith('.lcc2') && !name.endsWith('.spz');
+};
+const prefetchContent = (contentUrl: string) => (isPrefetchable(contentUrl) ? fetch(contentUrl) : null);
 
 // ARTLIGHT (TKT-272) : URL et contenu en paramètres, pour charger aussi le
 // modèle intérieur d'une scène.
 // TKT-284 : sous la racine de la scène, que la saisie à deux mains déplace en AR.
 const loadGsplat = async (app: AppBase, parent: Entity, contentUrl: string, contents: Promise<Response> | null, progressCallback: (progress: number) => void) => {
-    const c = contents as unknown as ArrayBuffer;
     const filename = contentName(contentUrl);
-    const data = filename.toLowerCase() === 'meta.json' ? await (await contents).json() : undefined;
+    const name = filename.toLowerCase();
+    const data = name === 'meta.json' ? await (await contents).json() : undefined;
+    // Amont #361 : le lecteur spz ne lit `contents` qu'en ArrayBuffer.
+    const c = (name.endsWith('.spz') && contents ?
+        await (await contents).arrayBuffer() :
+        contents) as unknown as ArrayBuffer;
     const asset = new Asset(filename, 'gsplat', { url: contentUrl, filename, contents: c }, data);
 
     return new Promise<Entity>((resolve, reject) => {
         asset.on('load', () => {
             const entity = new Entity('gsplat');
-            entity.setLocalEulerAngles(0, 0, 180);
+            // Amont #361 : une scène .lcc2 est rangée Z en haut, un .spz Y en
+            // haut, les autres formats -Y en haut.
+            if (name.endsWith('.lcc2')) {
+                entity.setLocalEulerAngles(270, 0, 0);
+            } else if (!name.endsWith('.spz')) {
+                entity.setLocalEulerAngles(0, 0, 180);
+            }
             entity.addComponent('gsplat', {
                 unified: true,
                 asset
@@ -222,6 +239,9 @@ const createApp = async (canvas: HTMLCanvasElement, config: Config) => {
         touch: new TouchDevice(canvas),
         keyboard: new Keyboard(window)
     });
+
+    // Amont #361 : décodeur ZSTD des .spz de version 4, chargé à la demande.
+    registerZstdDecoder();
 
     // enable anonymous CORS for image loading in safari (must be set before any
     // texture asset starts loading, otherwise the <img> is fetched without the

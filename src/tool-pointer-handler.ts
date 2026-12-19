@@ -27,6 +27,15 @@ const uiPopupOpen = () => !!document.querySelector(
     '#buttonsContainer .subBar:not(.hidden), #settingsPanel:not(.hidden), #infoPanel:not(.hidden)'
 );
 
+// Interface posée sur la scène : un clic dessus n'est pas un clic dans la
+// scène. La barre est visée par ses groupes de boutons et ses menus, pas en
+// entier : son espace vide laisse encore poser un point.
+const UI_SELECTOR = [
+    '#controlsWrap .buttonGroup', '#controlsWrap .subBar', '#timelineContainer',
+    '#minimap', '#equipementsPanel', '.tool-panel', '.tool-hint',
+    '#volumePanel', '#measurePanel', '#pointPanel', '#settingsPanel', '#infoPanelContent'
+].join(', ');
+
 // ARTLIGHT (TKT-224) : sans float32 blendable, le picking passe en 16F avec
 // une passe d'affinage. On le signale une fois par chargement de page, à la
 // première activation d'un outil de mesure.
@@ -107,6 +116,10 @@ class ToolPointerHandler {
     private _onPointerLockChange: (() => void) | null = null;
 
     private _pointerLockExitTime = -Infinity;
+
+    // Change à chaque fermeture de l'outil : le picking est asynchrone, et sa
+    // réponse peut arriver une fois l'outil fermé.
+    private session = 0;
     private _savedCursor = '';
 
     constructor(global: Global, callbacks: ToolPointerCallbacks) {
@@ -149,7 +162,7 @@ class ToolPointerHandler {
             const rect = appCanvas.getBoundingClientRect();
             const overCanvas = event.clientX >= rect.left && event.clientX <= rect.right &&
                                event.clientY >= rect.top && event.clientY <= rect.bottom;
-            if (!overCanvas || (event.target !== appCanvas && (event.target as HTMLElement)?.closest?.('#ui .controlBar, .tool-panel, .tool-hint, #volumePanel, #measurePanel, #pointPanel, #settingsPanel, #infoPanelContent'))) {
+            if (!overCanvas || (event.target !== appCanvas && (event.target as HTMLElement)?.closest?.(UI_SELECTOR))) {
                 this.downOnCanvas = false;
                 return;
             }
@@ -261,8 +274,9 @@ class ToolPointerHandler {
             const x = (event.clientX - rect.left) / rect.width;
             const y = (event.clientY - rect.top) / rect.height;
 
+            const session = this.session;
             this.picker.pick(x, y).then((pos) => {
-                if (!pos) return;
+                if (!pos || session !== this.session) return;
                 this.callbacks.onCanvasClick(pos, event.clientX, event.clientY);
             });
         };
@@ -299,6 +313,8 @@ class ToolPointerHandler {
     }
 
     deactivate() {
+        this.session++;
+
         const { app } = this.global;
         const appCanvas = app.graphicsDevice.canvas as HTMLCanvasElement;
 

@@ -52,7 +52,7 @@
     "concurrently": "9.2.3",
     "eslint": "9.39.4",
     "globals": "17.7.0",
-    "playcanvas": "2.23.2",
+    "playcanvas": "2.25.0",
     "postcss": "8.5.16",
     "proj4": "2.22.0",
     "publint": "0.3.21",

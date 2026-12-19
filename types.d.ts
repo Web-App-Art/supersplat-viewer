@@ -47,9 +47,23 @@ declare module 'playcanvas/scripts/esm/xr/xr-navigation.mjs' {
         groundHeight: number;
         maxTeleportDistance: number;
         castRay: ((start: pc.Vec3, end: pc.Vec3) => pc.Vec3 | null) | null;
-        _currentGroundY: number;
+        currentGroundHeight: number;
     }
     export { XrNavigation };
+}
+
+// ARTLIGHT : amont #361, fichiers .spz et morceaux des scènes .lcc2.
+declare module 'playcanvas/scripts/esm/parsers/spz-parser.mjs' {
+    class SpzParser {
+        constructor(app: pc.AppBase);
+        canParse(context: { ext: string }): boolean;
+        load(
+            url: string | { load: string; original: string },
+            callback: (err: string | null, resource?: unknown) => void,
+            asset?: pc.Asset
+        ): void;
+    }
+    export { SpzParser };
 }
 
 declare module 'playcanvas/scripts/esm/xr/xr-manipulation.mjs' {
