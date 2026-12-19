@@ -969,6 +969,9 @@ const boite = async (browser) => {
     const d0 = await dimsBoite(page);
     check('boîte : un clic pose une boîte de 1 × 1 × 1 m', d0 && d0.every(x => Math.abs(x - 1) < 0.005), d0?.join(' × ') ?? '—');
     check('boîte : posée sur une surface plate, elle lit ≈ 0 m³', v0 !== null && v0 < 0.05, fmt(v0));
+    await page.mouse.move(...project([-5.3, 0.15, 5.2], vw, vh).map(Math.round), { steps: 4 });
+    await page.waitForTimeout(500);
+    check('boîte : posée, plus de loupe au survol', !(await shown(page, '#toolLoupe')));
     await shot(page, 'boite-01-posee');
 
     // Le fond (poignée -y) tiré vers le bas : la boîte prend l'épaisseur

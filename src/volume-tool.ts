@@ -208,6 +208,8 @@ class VolumeTool {
             getSnapPoints: () => (boite() ? [] : [...this.currentPoints, ...this.refPoints]),
             getAnchor: () => (!boite() && this.state === 'placing' && this.currentPoints.length ? this.currentPoints[this.currentPoints.length - 1] : null),
             dragOnSurface: () => !boite(),
+            // Boîte posée : plus de point attendu, ni loupe ni accrochage au survol.
+            wantsPoint: () => !(boite() && this.boiteState === 'placed'),
             // Une boîte se pose d'un clic : il n'y a pas de tracé en cours.
             isTracing: () => !boite() && (this.state === 'placing' || (this.pickingRef() && this.refPoints.length > 0)),
             removeLastPoint: () => !boite() && this.removeLastPoint(),
