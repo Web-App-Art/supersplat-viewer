@@ -186,7 +186,15 @@ const FILTER_STORAGE_KEY = 'artlight.section.filter';
 const MASK_STORAGE_KEY = 'artlight.section.mask';
 const EXAGGERATION_STORAGE_KEY = 'artlight.section.exaggeration';
 const COLLAPSED_STORAGE_KEY = 'artlight.section.collapsed';
-const LARGE_STORAGE_KEY = 'artlight.section.large';
+// Lot D (R12) : hauteur du panneau, en part de l'écran (de 25 à 70 %), et
+// volet des réglages ouvert ou non.
+const HEIGHT_STORAGE_KEY = 'artlight.section.hauteur';
+const SETTINGS_STORAGE_KEY = 'artlight.section.reglages';
+const HEIGHT_MIN = 0.25;
+const HEIGHT_MAX = 0.7;
+// Hauteur de départ : 42 % de l'écran, la moitié sur un écran étroit (les
+// boutons y passent sur trois lignes).
+const HEIGHT_DEFAULT = typeof window !== 'undefined' && window.innerWidth <= 720 ? 0.5 : 0.42;
 // Règle : longueur, côté et tuiles sont mémorisés ; la règle elle-même est à
 // rallumer (en coupe verticale, elle prend les clics du profil).
 const RULE_LENGTH_STORAGE_KEY = 'artlight.section.rule-length';
@@ -648,7 +656,17 @@ class SectionTool {
 
     private collapsed = readStoredText(COLLAPSED_STORAGE_KEY, '0', v => v === '0' || v === '1') === '1';
 
-    private large = readStoredText(LARGE_STORAGE_KEY, '0', v => v === '0' || v === '1') === '1';
+    private heightFrac = readStoredNumber(HEIGHT_STORAGE_KEY, HEIGHT_DEFAULT, v => v >= HEIGHT_MIN && v <= HEIGHT_MAX);
+
+    private settingsOpen = readStoredText(SETTINGS_STORAGE_KEY, '0', v => v === '0' || v === '1') === '1';
+
+    // « Mesurer sur le profil » : un clic dans le profil ne pose un point de
+    // mesure que bouton allumé (lot D, R12).
+    private measuring = false;
+
+    private faceButton: HTMLButtonElement | null = null;
+
+    private collapseBtn: HTMLButtonElement | null = null;
 
     // Fenêtre du profil, gardée tant que son origine et ses axes ne changent
     // pas (null : ajuster aux données).
@@ -2584,9 +2602,13 @@ class SectionTool {
         this.panel.id = 'sectionPanel';
         this.panel.className = 'tool-panel section-dock';
         this.panel.classList.toggle('collapsed', this.collapsed);
-        this.panel.classList.toggle('large', this.large);
+        this.panel.classList.toggle('reglages', this.settingsOpen);
+        this.applyHeight();
+        this.panel.appendChild(this.createGrip());
         this.panel.appendChild(this.createHeader());
 
+        // Le profil sur toute la largeur ; les réglages et les cotes dans un
+        // volet à sa droite (une page de la feuille sur téléphone).
         const body = document.createElement('div');
         body.className = 'tool-body section-body';
         const side = document.createElement('div');
@@ -2597,7 +2619,7 @@ class SectionTool {
         side.appendChild(this.results);
         this.main = document.createElement('div');
         this.main.className = 'section-main';
-        body.append(side, this.main);
+        body.append(this.main, side);
         this.panel.appendChild(body);
 
         this.overlay.appendChild(this.panel);
@@ -2611,7 +2633,7 @@ class SectionTool {
         const overlay = this.overlay;
         if (!overlay) return;
         overlay.classList.toggle('dock', !!this.panel);
-        overlay.classList.toggle('dock-large', !!this.panel && this.large);
+        overlay.classList.toggle('dock-large', !!this.panel && this.heightFrac >= 0.6);
         overlay.classList.toggle('dock-collapsed', !!this.panel && this.collapsed);
     }
 
@@ -2652,7 +2674,8 @@ class SectionTool {
                     this.profileWindow = w;
                 },
                 measureLabel: this.measureLabel,
-                onPick: this.pickRule
+                onPick: this.pickRule,
+                canMeasure: () => this.measuring
             });
             this.profileView.setRule(this.profileRule());
             wrap.appendChild(this.profileView.canvas);
@@ -2688,6 +2711,8 @@ class SectionTool {
         this.keepBox = null;
         this.titleEl = null;
         this.keepKey = '';
+        this.faceButton?.remove();
+        this.faceButton = null;
         if (this.panel) {
             this.panel.remove();
             this.panel = null;
@@ -2727,7 +2752,7 @@ class SectionTool {
 
     private createHeader(): HTMLDivElement {
         const header = document.createElement('div');
-        header.className = 'tool-header';
+        header.className = 'tool-header section-head';
 
         const title = document.createElement('div');
         title.className = 'tool-title';
@@ -2737,10 +2762,44 @@ class SectionTool {
         this.summary = document.createElement('span');
         this.summary.className = 'section-summary';
 
+        // Le type de coupe ne se choisit qu'ici (lot D, R12).
+        const type = createSegmented(
+            SECTION_MODES.map(m => ({ value: m, label: tr(`mode.${m}`), title: tr(`mode.${m}-title`) })),
+            this.mode,
+            mode => this.setMode(mode)
+        );
+        type.classList.add('section-type');
+        type.setAttribute('aria-label', tr('mode.label'));
+
+        const toggle = (caption: string, title: string, on: boolean, cls: string, onClick: () => void) => {
+            const b = document.createElement('button');
+            b.className = `tool-btn section-toggle ${cls}`;
+            b.textContent = caption;
+            b.title = title;
+            b.setAttribute('aria-pressed', String(on));
+            b.classList.toggle('on', on);
+            b.addEventListener('click', onClick);
+            return b;
+        };
+        const measure = toggle(tr('measure-toggle'), tr('measure-toggle-title'), this.measuring, 'section-measure-toggle', () => {
+            this.measuring = !this.measuring;
+            measure.setAttribute('aria-pressed', String(this.measuring));
+            measure.classList.toggle('on', this.measuring);
+            this.updateReadout();
+        });
+        const settings = toggle(tr('settings-toggle'), tr('settings-toggle-title'), this.settingsOpen, 'section-settings-toggle', () => {
+            this.settingsOpen = !this.settingsOpen;
+            storeText(SETTINGS_STORAGE_KEY, this.settingsOpen ? '1' : '0');
+            settings.setAttribute('aria-pressed', String(this.settingsOpen));
+            settings.classList.toggle('on', this.settingsOpen);
+            this.panel?.classList.toggle('reglages', this.settingsOpen);
+            if (this.settingsOpen && this.collapsed) this.setCollapsed(false);
+        });
+
         const actions = document.createElement('div');
         actions.className = 'tool-header-actions';
 
-        // Garder la coupe dans le dossier (voir updateKeepButtons)
+        // Garder la coupe (voir updateKeepButtons)
         this.keepBox = document.createElement('div');
         this.keepBox.className = 'section-keep';
         this.keepKey = '';
@@ -2753,42 +2812,151 @@ class SectionTool {
             this.clearAll();
         });
 
-        // Profil agrandi : le panneau prend presque toute la hauteur.
-        const large = document.createElement('button');
-        large.className = 'tool-icon-btn section-enlarge';
-        large.title = tr(this.large ? 'shrink' : 'enlarge');
-        large.setAttribute('aria-label', large.title);
-        large.setAttribute('aria-pressed', String(this.large));
-        large.innerHTML = this.large ?
-            '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 6h4V2M14 10h-4v4M6 6L2 2M10 10l4 4"/></svg>' :
-            '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2h4v4M6 14H2v-4M14 2l-5 5M2 14l5-5"/></svg>';
-        large.addEventListener('click', () => {
-            this.large = !this.large;
-            storeText(LARGE_STORAGE_KEY, this.large ? '1' : '0');
-            this.showPanel();
-        });
+        // Exports, toujours visibles : page à l'échelle pour un client, dessin
+        // pour la CAO, image pour un rapport, tableau pour Excel.
+        const exports = document.createElement('div');
+        exports.className = 'section-export';
+        const frame = this.global.coords.frameName;
+        for (const [key, run] of [
+            ['dxf', () => this.exportDxf()], ['pdf', () => this.openPdfDialog('section')], ['png', () => this.exportPng()], ['csv', () => this.exportCsv()]
+        ] as const) {
+            const button = document.createElement('button');
+            button.className = 'tool-btn';
+            button.dataset.export = key;
+            // nom court du format, montré sur un téléphone
+            button.dataset.court = key.toUpperCase();
+            button.textContent = tr(`export.${key}`);
+            button.title = tr(`export.${key}-note`, { frame });
+            button.disabled = !this.section;
+            button.addEventListener('click', run);
+            exports.appendChild(button);
+        }
 
-        const collapse = createCollapseButton(this.collapsed, (collapsed) => {
-            this.collapsed = collapsed;
-            storeText(COLLAPSED_STORAGE_KEY, collapsed ? '1' : '0');
-            this.panel?.classList.toggle('collapsed', collapsed);
-            this.dockClasses();
-        }, true);
-
-        actions.append(this.keepBox, reset, large, collapse);
-        header.append(title, this.summary, actions);
+        this.collapseBtn = this.makeCollapseButton();
+        actions.append(this.keepBox, reset, exports, this.collapseBtn);
+        header.append(title, this.summary, type, measure, settings, actions);
         return header;
     }
 
-    // Réglages de la coupe (colonne de gauche).
+    private makeCollapseButton() {
+        return createCollapseButton(this.collapsed, collapsed => this.setCollapsed(collapsed, true), true);
+    }
+
+    private setCollapsed(collapsed: boolean, fromButton = false) {
+        this.collapsed = collapsed;
+        storeText(COLLAPSED_STORAGE_KEY, collapsed ? '1' : '0');
+        this.panel?.classList.toggle('collapsed', collapsed);
+        if (!fromButton && this.collapseBtn) {
+            const fresh = this.makeCollapseButton();
+            this.collapseBtn.replaceWith(fresh);
+            this.collapseBtn = fresh;
+        }
+        this.applyHeight();
+        this.dockClasses();
+    }
+
+    // Hauteur du panneau : une part de l'écran, sauf replié (son en-tête).
+    private applyHeight() {
+        if (!this.panel) return;
+        this.panel.style.height = this.collapsed ? '' : `${Math.round(this.heightFrac * 1000) / 10}vh`;
+    }
+
+    // Poignée du haut : on tire le panneau (de 25 à 70 % de l'écran, gardé
+    // d'une visite à l'autre) ; un appui sans glisser le replie ou le déplie.
+    private createGrip(): HTMLDivElement {
+        const grip = document.createElement('div');
+        grip.className = 'section-grip';
+        grip.setAttribute('role', 'separator');
+        grip.setAttribute('aria-orientation', 'horizontal');
+        grip.setAttribute('aria-label', tr('grip'));
+        grip.title = tr('grip');
+        grip.tabIndex = 0;
+        let start: { id: number; y: number; h: number; moved: boolean } | null = null;
+        grip.addEventListener('pointerdown', (event) => {
+            if (!this.panel) return;
+            event.preventDefault();
+            event.stopPropagation();
+            grip.setPointerCapture(event.pointerId);
+            start = { id: event.pointerId, y: event.clientY, h: this.panel.getBoundingClientRect().height, moved: false };
+        });
+        grip.addEventListener('pointermove', (event) => {
+            if (!start || start.id !== event.pointerId || !this.panel) return;
+            const dy = start.y - event.clientY;
+            if (!start.moved && Math.abs(dy) < 4) return;
+            if (!start.moved && this.collapsed) this.setCollapsed(false);
+            start.moved = true;
+            const frac = (start.h + dy) / window.innerHeight;
+            this.heightFrac = Math.min(HEIGHT_MAX, Math.max(HEIGHT_MIN, frac));
+            this.applyHeight();
+            this.dockClasses();
+        });
+        const end = (event: PointerEvent) => {
+            if (!start || start.id !== event.pointerId) return;
+            const moved = start.moved;
+            start = null;
+            if (moved) storeNumber(HEIGHT_STORAGE_KEY, Math.round(this.heightFrac * 1000) / 1000);
+            else this.setCollapsed(!this.collapsed);
+        };
+        grip.addEventListener('pointerup', end);
+        grip.addEventListener('pointercancel', end);
+        grip.addEventListener('keydown', (event) => {
+            const step = event.key === 'ArrowUp' ? 0.05 : event.key === 'ArrowDown' ? -0.05 : 0;
+            if (!step) return;
+            event.preventDefault();
+            this.heightFrac = Math.min(HEIGHT_MAX, Math.max(HEIGHT_MIN, this.heightFrac + step));
+            storeNumber(HEIGHT_STORAGE_KEY, Math.round(this.heightFrac * 1000) / 1000);
+            if (this.collapsed) this.setCollapsed(false);
+            else this.applyHeight();
+            this.dockClasses();
+        });
+        return grip;
+    }
+
+    // « Voir la coupe de face », en haut à droite de la scène : la vue ne
+    // bouge que sur demande (lot D, R12).
+    // « Voir de face » (« Voir d'en haut » pour une coupe horizontale), dans
+    // la barre du profil : la vue ne bouge jamais d'elle-même (lot D, R12).
+    private createFaceButton() {
+        const button = document.createElement('button');
+        button.id = 'sectionFace';
+        button.className = 'tool-btn';
+        button.textContent = tr(this.mode === 'horizontal' ? 'face-view-plan' : 'face-view');
+        button.title = tr(this.mode === 'horizontal' ? 'face-view-plan-title' : 'face-view-title');
+        button.disabled = !this.section;
+        button.addEventListener('click', () => this.lookAtSection());
+        this.faceButton = button;
+        return button;
+    }
+
+    private lookAtSection() {
+        const section = this.section;
+        if (!section) return;
+        const up = this.up;
+        const dim = this.dimensions(section);
+        let target = this.planeOrigin();
+        let span = 8;
+        if (section.ends) {
+            target = new Vec3().add2(section.ends.a3, section.ends.b3).mulScalar(0.5);
+            span = Math.max(dim?.length ?? 0, 2);
+        }
+        const d = Math.max(span * 0.9, 3);
+        let dir: Vec3;
+        if (section.frame.kind === 'vertical') {
+            dir = this.placement.normal.clone();
+            dir.sub(up.clone().mulScalar(dir.dot(up)));
+            if (dir.length() < 1e-6) return;
+            dir.normalize();
+        } else {
+            // Vue en plan : d'au-dessus, un rien penchée pour garder le nord.
+            dir = up.clone().add(new Vec3().cross(this.placement.along, up).normalize().mulScalar(-0.01)).normalize();
+        }
+        const position = target.clone().add(dir.mulScalar(d));
+        this.global.events.fire('equipement:goto', position, target);
+    }
+
+    // Réglages de la coupe (volet à droite du profil).
     private createSettings(): HTMLDivElement {
         const box = document.createElement('div');
-
-        box.appendChild(createField(tr('mode.label'), createSegmented(
-            SECTION_MODES.map(m => ({ value: m, label: tr(`mode.${m}`), title: tr(`mode.${m}-title`) })),
-            this.mode,
-            mode => this.setMode(mode)
-        )));
 
         const p = this.placement;
         if (this.mode !== 'points') {
@@ -2900,24 +3068,6 @@ class SectionTool {
         filter.title = tr('filter.title');
         box.appendChild(filter);
 
-        // Exports : page à l'échelle pour un client, image pour un rapport,
-        // dessin pour la CAO, tableau pour Excel.
-        const exports = document.createElement('div');
-        exports.className = 'section-export-buttons';
-        const frame = this.global.coords.frameName;
-        for (const [key, run] of [
-            ['pdf', () => this.openPdfDialog('section')], ['png', () => this.exportPng()], ['dxf', () => this.exportDxf()], ['csv', () => this.exportCsv()]
-        ] as const) {
-            const button = document.createElement('button');
-            button.className = 'tool-btn';
-            button.textContent = tr(`export.${key}`);
-            button.title = tr(`export.${key}-note`, { frame });
-            button.addEventListener('click', run);
-            exports.appendChild(button);
-        }
-        const exportField = createField(tr('export.label'), exports);
-        exportField.classList.add('section-export');
-        box.appendChild(exportField);
         return box;
     }
 
@@ -2930,6 +3080,7 @@ class SectionTool {
         this.panel?.querySelectorAll<HTMLButtonElement>('.section-export button').forEach((button) => {
             button.disabled = !section;
         });
+        if (this.faceButton) this.faceButton.disabled = !section;
         if (!section) return;
 
         const dim = this.dimensions(section);
@@ -2987,7 +3138,8 @@ class SectionTool {
         zoom.append(
             button('−', tr('bar.zoom-out'), () => this.profileView?.zoom(1 / 1.5)),
             button('+', tr('bar.zoom-in'), () => this.profileView?.zoom(1.5)),
-            button(tr('bar.fit'), tr('bar.fit-title'), () => this.profileView?.fit())
+            button(tr('bar.fit'), tr('bar.fit-title'), () => this.profileView?.fit()),
+            this.createFaceButton()
         );
         bar.appendChild(zoom);
 
@@ -3048,9 +3200,10 @@ class SectionTool {
             text.textContent = tr(slope ? 'readout.measure-slope' : 'readout.measure', values);
             text.className = 'measure';
         } else if (m) {
-            text.textContent = tr('readout.measure-next');
+            text.textContent = this.ctx.say('section.readout.measure-next');
         } else {
-            text.textContent = tr('readout.help');
+            // au doigt, ni molette ni clic
+            text.textContent = this.ctx.say(this.measuring ? 'section.readout.help-measuring' : 'section.readout.help');
         }
         el.appendChild(text);
 

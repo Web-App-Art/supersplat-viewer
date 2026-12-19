@@ -21,6 +21,10 @@ import { setEditingReleve } from './tools/overlay';
 import type { ReleveZone } from './tools/releves-model';
 import { enregistrerOuverture } from './tools/releves-router';
 import { toTriple, toVec3, vueCourante } from './tools/releves-ui';
+import { addNote } from './tools/shell-dom';
+import { fermerContour, ongletsZone, versTriple, versVec3 } from './tools/zone-dessin';
+import { oublierZone, publierZone, zoneAReprendre } from './tools/zone-partagee';
+import type { LienZone } from './tools/zone-partagee';
 import type { Global } from './types';
 
 type FlatnessMeasureState = 'idle' | 'placing' | 'closed';
@@ -383,6 +387,13 @@ class FlatnessTool {
 
     private lastSyncKey = '';
 
+    // Zone partagée avec Surface et Cubature (lot D).
+    private lien: LienZone | null = null;
+
+    // Panneau réduit aux onglets et à une phrase, tant qu'aucune analyse
+    // n'est affichée.
+    private idlePanel = false;
+
     private currentPoints: Vec3[] = [];
 
     // Sommets au moment du dernier calcul : détecte leur déplacement.
@@ -542,6 +553,8 @@ class FlatnessTool {
             isTracing: () => this.state === 'placing',
             removeLastPoint: () => this.undoLastPoint(),
             abandonTracing: () => this.clearAll(),
+            closeTracing: () => this.closePolygon(),
+            closeLabel: () => this.ctx.say('history.zone-closed'),
             snapshot: () => this.snapshot(),
             restore: s => this.restore(s as FlatnessSnapshot),
             clickLabel: () => this.ctx.say(this.clickWillClose() ? 'history.zone-closed' : 'history.point-added')
@@ -566,6 +579,7 @@ class FlatnessTool {
         this.releveId = s.id;
         this.lastSyncKey = '';
         this.pointerHandler.reset();
+        this.publish();
         if (this.state === 'closed') {
             this.analyze();
             this.showPanel();
@@ -589,6 +603,7 @@ class FlatnessTool {
             return;
         }
         if (this.state !== 'closed' || this.currentPoints.length < 3) return;
+        this.publish();
         const points = this.currentPoints.map(toTriple);
         const resultats: Record<string, number> = {};
         if (this.stats) {
@@ -625,6 +640,8 @@ class FlatnessTool {
         this.lastSyncKey = '';
         this.currentPoints = r.points.map(toVec3);
         this.state = 'closed';
+        this.lien = null;
+        this.publish();
         this.pointerHandler.reset();
         if (this.active) {
             this.analyze();
@@ -653,7 +670,7 @@ class FlatnessTool {
         if (first.behind) return false;
         const dx = this.pointerHandler.mouseX - first.x;
         const dy = this.pointerHandler.mouseY - first.y;
-        return dx * dx + dy * dy < (this.ctx.isTouch ? 484 : 400);
+        return dx * dx + dy * dy < (this.ctx.isTouch() ? 484 : 400);
     }
 
     activate() {
@@ -679,22 +696,26 @@ class FlatnessTool {
 
         this.pointerHandler.activate();
 
+        // La zone fermée ou corrigée entre-temps en Surface ou en Cubature
+        // remplace celle d'ici ; une autre zone commence un autre relevé.
+        this.adoptSharedZone();
+
         // La zone de la fois précédente revient, analysée de nouveau (le
         // détail chargé a pu changer).
         if (this.state === 'closed') {
             this.analyze();
             this.showPanel();
+        } else {
+            this.showIdlePanel();
         }
 
-        // Entrée ferme la zone, Retour arrière retire le dernier sommet.
+        // Retour arrière retire le dernier sommet (Entrée et le double-clic
+        // ferment la zone : ToolPointerHandler, commun aux trois lectures).
         this.keyHandler = (event: KeyboardEvent) => {
             const target = event.target as HTMLElement | null;
             if (target?.closest?.('input, textarea, select, [contenteditable]')) return;
             if (this.state !== 'placing') return;
-            if (event.key === 'Enter' && this.currentPoints.length >= 3) {
-                event.preventDefault();
-                this.pointerHandler.track(this.ctx.say('history.zone-closed'), () => this.closePolygon());
-            } else if (event.key === 'Backspace' || event.key === 'Delete') {
+            if (event.key === 'Backspace' || event.key === 'Delete') {
                 event.preventDefault();
                 this.pointerHandler.track(this.ctx.say('history.point-removed'), () => this.undoLastPoint());
             }
@@ -794,7 +815,13 @@ class FlatnessTool {
     }
 
     private closePolygon() {
+        if (this.state !== 'placing') return;
+        const pts = fermerContour(this.currentPoints);
+        if (pts.length < 3) return;
+        this.currentPoints = pts;
         this.state = 'closed';
+        this.lien = null;
+        this.publish();
         this.analyze();
         this.sync();
         this.showPanel();
@@ -812,6 +839,8 @@ class FlatnessTool {
     // Abandonne la zone ; une zone fermée (« Effacer ») quitte le carnet.
     private clearAll() {
         if (this.releveId) this.ctx.releves.remove(this.releveId);
+        oublierZone(this.lien);
+        this.lien = null;
         this.releveId = null;
         this.lastSyncKey = '';
         this.resetAnalysis();
@@ -1948,6 +1977,8 @@ class FlatnessTool {
         // Même panneau commun que les autres outils ; reconstruit sur place
         // (la feuille garde sa hauteur, le corps sa position de défilement).
         this.panel = ctx.shell.open(OWNER, tr('title'));
+        this.idlePanel = false;
+        ongletsZone(ctx, OWNER);
         const scrollTop = this.panel.scrollTop;
         this.panel.textContent = '';
         this.heatmapCanvas = null;
@@ -2022,7 +2053,50 @@ class FlatnessTool {
         return wrap;
     }
 
+    // ── Zone partagée ──
+
+    private adoptSharedZone() {
+        if (this.state === 'placing') return;
+        const z = zoneAReprendre(this.lien);
+        if (!z) return;
+        if (!this.lien || this.lien.id !== z.id) {
+            this.sync();
+            this.releveId = null;
+        }
+        this.lien = { id: z.id, version: z.version };
+        this.resetAnalysis();
+        this.lastSyncKey = '';
+        this.currentPoints = z.points.map(versVec3);
+        this.state = 'closed';
+        this.pointerHandler.reset();
+    }
+
+    private publish() {
+        if (this.state !== 'closed' || this.currentPoints.length < 3) return;
+        this.lien = publierZone(this.lien, this.currentPoints.map(versTriple));
+    }
+
+    // Sans analyse affichée : les onglets de la zone et une phrase.
+    private showIdlePanel() {
+        if (!this.active || this.panel) return;
+        const ctx = this.ctx;
+        const body = ctx.shell.open(OWNER, tr('title'));
+        ongletsZone(ctx, OWNER);
+        body.textContent = '';
+        ctx.shell.setSummary(OWNER, '');
+        const pending = this.state === 'closed' && this.currentPoints.length >= 3;
+        addNote(body, ctx.say(pending ? 'flatness.pending' : 'flatness.idle'));
+        ctx.shell.setActions(OWNER, [
+            { label: ctx.say('shell.clear'), onClick: () => this.clearFromButton(), disabled: this.state === 'idle' }
+        ]);
+        this.idlePanel = true;
+    }
+
     private removePanel() {
+        if (this.idlePanel && !this.panel) {
+            this.idlePanel = false;
+            this.ctx.shell.close(OWNER);
+        }
         if (this.panel) {
             this.ctx.shell.close(OWNER);
             this.panel = null;
@@ -2034,6 +2108,7 @@ class FlatnessTool {
             this.banner = null;
             this.ruleResults = null;
         }
+        this.showIdlePanel();
     }
 
     // Verdict de la règle et chiffres clés, visibles même panneau réduit.

@@ -126,6 +126,13 @@ class ToolHint {
 
 type ShellHeight = 'peek' | 'half' | 'full';
 
+type ShellTab = {
+    label: string;
+    active?: boolean;
+    id?: string;
+    onClick: () => void;
+};
+
 type ShellAction = {
     label: string;
     onClick: () => void;
@@ -158,6 +165,9 @@ class ToolShell {
     private bodyEl: HTMLDivElement;
 
     private footerEl: HTMLDivElement;
+
+    // Lot D : onglets d'une même zone (Surface, Planéité, Cubature).
+    private tabsEl: HTMLDivElement;
 
     private collapseButton: HTMLButtonElement;
 
@@ -214,13 +224,17 @@ class ToolShell {
 
         header.append(titles, this.collapseButton, close);
 
+        this.tabsEl = document.createElement('div');
+        this.tabsEl.className = 'tool-shell-tabs tool-seg hidden';
+        this.tabsEl.setAttribute('role', 'tablist');
+
         this.bodyEl = document.createElement('div');
         this.bodyEl.className = 'tool-shell-body';
 
         this.footerEl = document.createElement('div');
         this.footerEl.className = 'tool-shell-footer';
 
-        this.el.append(handle, header, this.bodyEl, this.footerEl);
+        this.el.append(handle, header, this.tabsEl, this.bodyEl, this.footerEl);
         parent.appendChild(this.el);
         this.applyState();
     }
@@ -238,8 +252,11 @@ class ToolShell {
             this.summaryEl.textContent = '';
             this.bodyEl.textContent = '';
             this.footerEl.textContent = '';
-            this.height = 'peek';
+            this.setTabsEl([]);
+            // Passer d'un onglet de la zone à l'autre garde la hauteur.
+            if (!this.keepHeight) this.height = 'peek';
         }
+        this.keepHeight = false;
         this.el.dataset.owner = owner;
         this.el.classList.remove('hidden');
         this.applyState();
@@ -259,6 +276,34 @@ class ToolShell {
         if (this.owner !== owner) return;
         this.summaryEl.textContent = text;
         this.summaryEl.classList.toggle('empty', !text);
+    }
+
+    // Onglets en tête du panneau (lot D) ; un onglet actif ne fait rien.
+    setTabs(owner: string, tabs: ShellTab[]) {
+        if (this.owner !== owner) return;
+        this.setTabsEl(tabs);
+    }
+
+    // Le prochain open() vient d'un onglet : la feuille garde sa hauteur.
+    keepHeightOnce() {
+        this.keepHeight = true;
+    }
+
+    private keepHeight = false;
+
+    private setTabsEl(tabs: ShellTab[]) {
+        this.tabsEl.textContent = '';
+        for (const tab of tabs) {
+            const button = document.createElement('button');
+            button.className = tab.active ? 'tool-seg-btn active' : 'tool-seg-btn';
+            button.textContent = tab.label;
+            button.setAttribute('role', 'tab');
+            button.setAttribute('aria-selected', String(!!tab.active));
+            if (tab.id) button.dataset.tab = tab.id;
+            if (!tab.active) button.addEventListener('click', tab.onClick);
+            this.tabsEl.appendChild(button);
+        }
+        this.tabsEl.classList.toggle('hidden', tabs.length === 0);
     }
 
     setActions(owner: string, actions: ShellAction[]) {
@@ -290,6 +335,7 @@ class ToolShell {
         this.bodyEl.textContent = '';
         this.footerEl.textContent = '';
         this.summaryEl.textContent = '';
+        this.setTabsEl([]);
         delete this.el.dataset.owner;
         this.el.classList.add('hidden');
     }
@@ -542,4 +588,4 @@ const getToolContext = (): ToolContext => {
 
 export { initToolContext, getToolContext, TOOL_MODES, say };
 
-export type { ToolContext, ToolMode, Owner, Capture, HintContent, ShellAction, ShellHeight };
+export type { ToolContext, ToolMode, Owner, Capture, HintContent, ShellAction, ShellHeight, ShellTab };

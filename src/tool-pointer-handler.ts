@@ -38,11 +38,20 @@ export interface ToolPointerCallbacks {
     isTracing(): boolean;
     removeLastPoint(): void;
     abandonTracing(): void;
+    // Lot D : fermer le tracé en cours (zone) par Entrée ou un double-clic.
+    // Absent : ni l'un ni l'autre ne ferment rien.
+    closeTracing?(): void;
+    closeLabel?(): string;
     snapshot(): unknown;
     restore(state: unknown): void;
     // Nom du geste d'un clic dans la scène (« Point posé » par défaut).
     clickLabel?(): string;
 }
+
+// Double-clic (ou double appui) qui ferme une zone : deux clics à moins de
+// 400 ms et 8 px l'un de l'autre.
+const DOUBLE_CLICK_MS = 400;
+const DOUBLE_CLICK_PX = 8;
 
 // Fenêtre pendant laquelle un Échap est attribué à la sortie de capture souris.
 const ESCAPE_AFTER_LOCK_EXIT_MS = 300;
@@ -191,6 +200,11 @@ class ToolPointerHandler {
     private _onPointerLockChange: (() => void) | null = null;
 
     private _pointerLockExitTime = -Infinity;
+
+    // Lot D : dernier clic posé (double-clic) et pointage encore en route.
+    private lastClick = { t: -Infinity, x: 0, y: 0 };
+
+    private pendingPick: Promise<void> = Promise.resolve();
 
     // Change à chaque fermeture de l'outil : le picking est asynchrone, et sa
     // réponse peut arriver une fois l'outil fermé.
@@ -426,6 +440,7 @@ class ToolPointerHandler {
             if (Math.abs(dx) + Math.abs(dy) >= TAP_EPSILON) return;
 
             events.fire('inputEvent', 'interact');
+            if (this.doubleClick(event.clientX, event.clientY)) return;
             this.pickAt(event.clientX, event.clientY);
         };
         document.addEventListener('pointerup', this._onDocumentPointerUp);
@@ -482,9 +497,15 @@ class ToolPointerHandler {
         // ARTLIGHT (outils v2, D3) : Échap abandonne le tracé en cours (geste
         // annulable) ; sans tracé, il ferme l'outil, qui garde ce qu'il a.
         this._keyHandler = (event: KeyboardEvent) => {
-            if (event.key !== 'Escape' || this.escapeUsedByNavigation() || uiPopupOpen()) return;
             const target = event.target as HTMLElement | null;
             if (target?.closest?.('input, textarea, select, [contenteditable]')) return;
+            // Lot D : Entrée ferme la zone en cours (sauf sur un bouton, qu'elle actionne).
+            if (event.key === 'Enter' && !target?.closest?.('button') && this.callbacks.closeTracing && this.callbacks.isTracing()) {
+                event.preventDefault();
+                this.closeTracing();
+                return;
+            }
+            if (event.key !== 'Escape' || this.escapeUsedByNavigation() || uiPopupOpen()) return;
             if (this.callbacks.isTracing()) {
                 this.track(getToolContext().say('history.tracing-abandoned'), () => this.callbacks.abandonTracing());
             } else {
@@ -600,6 +621,28 @@ class ToolPointerHandler {
         return event.pointerType === 'touch' ? GRAB_RADIUS_SQ_TOUCH : GRAB_RADIUS_SQ_MOUSE;
     }
 
+    // Fermeture d'une zone : attend que le point du clic précédent soit posé.
+    private closeTracing() {
+        const cb = this.callbacks;
+        const session = this.session;
+        this.pendingPick.then(() => {
+            if (session !== this.session || !cb.closeTracing || !cb.isTracing()) return;
+            this.track(cb.closeLabel?.() ?? getToolContext().say('history.zone-closed'), () => cb.closeTracing());
+        });
+    }
+
+    // Second clic d'un double-clic pendant un tracé de zone : il ferme la
+    // zone au lieu de poser un point (le premier a posé le dernier sommet).
+    private doubleClick(clientX: number, clientY: number): boolean {
+        const now = performance.now();
+        const last = this.lastClick;
+        const isDouble = now - last.t < DOUBLE_CLICK_MS && Math.hypot(clientX - last.x, clientY - last.y) < DOUBLE_CLICK_PX;
+        this.lastClick = isDouble ? { t: -Infinity, x: 0, y: 0 } : { t: now, x: clientX, y: clientY };
+        if (!isDouble || !this.callbacks.closeTracing) return false;
+        this.closeTracing();
+        return true;
+    }
+
     private pickAt(clientX: number, clientY: number) {
         const appCanvas = this.global.app.graphicsDevice.canvas as HTMLCanvasElement;
         const rect = appCanvas.getBoundingClientRect();
@@ -609,12 +652,13 @@ class ToolPointerHandler {
         const session = this.session;
         const touch = this.global.state.inputMode === 'touch';
         if (x < 0 || x > 1 || y < 0 || y > 1) return;
-        this.aim.resolve(this.aimRequest(clientX, clientY, touch)).then((result) => {
+        const done = this.aim.resolve(this.aimRequest(clientX, clientY, touch)).then((result): void => {
             if (!result || session !== this.session) return;
             const label = this.callbacks.clickLabel?.() ?? getToolContext().say('history.point-added');
             this.track(label, () => this.callbacks.onCanvasClick(result.position.clone(), clientX, clientY, result));
             if (!touch) this.hoverAt(clientX, clientY);
         });
+        this.pendingPick = done.catch((): void => undefined);
     }
 
     private armAim(event: PointerEvent) {

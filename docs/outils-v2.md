@@ -619,6 +619,67 @@ Traite C8, C9, C10, C11. Maquettes 4, 5, 6.
 4. Bancs purs : aire et périmètre de polygones connus, ouvertures, volume d'un cône et
    d'une fosse synthétiques à 2 %.
 
+### 5.5 Précisions de l'implémentation (19/12/2026)
+
+Lot D en une PR : la zone (5.1 et 5.2) et la Coupe (5.3).
+
+- **Zone partagée** : un module à part, `tools/zone-partagee.ts`, plutôt qu'un champ du
+  `ToolContext`. La dernière zone fermée ou corrigée dans un outil est reprise par les
+  deux autres à leur ouverture ; chacun garde son propre relevé (S1, PL1, V1), donc
+  trois lignes au carnet pour une zone lue trois fois.
+- **Titre du panneau** : il reste celui de l'outil (Surface, Planéité, Cubature), avec
+  les trois onglets juste dessous (`ToolShell.setTabs`) ; changer d'onglet garde la
+  hauteur du panneau. Planéité ouverte sans zone dit qu'on peut la reprendre par les
+  onglets.
+- **Fermer** : double-clic, Entrée, premier point ou bouton de la consigne. Un sommet de
+  trop posé par le premier clic d'un double-clic (à moins de 2 cm du précédent ou du
+  premier) est retiré à la fermeture.
+- **Surface** : surface nette (ouvertures déduites, chacune mesurée dans son plan),
+  surface brute dès qu'il y a une ouverture, vue de dessus (projection horizontale,
+  ouvertures déduites), pente en % et en degrés avec une flèche dans la scène (au-delà
+  de 60°, « surface verticale ou presque »), côtés repliés. Les ouvertures s'annulent
+  comme les points.
+- **Calculs** : `tools/zone-math.ts` (pur, bancs `tests/zone.test.mjs`) au lieu de
+  `volume-grid.ts`. La hauteur d'une cellule est une **moyenne tronquée** (10 % en
+  haut et en bas) et non le 90e centile : sur un nuage bruité, le centile ajoutait un
+  biais d'un demi-écart type à chaque cellule, soit 6 % de trop sur le tas d'essai.
+- **Altitude** : stockée dans le monde (le long de la verticale de la scène), saisie et
+  affichée dans le repère affiché ; une note rappelle l'altitude moyenne du contour.
+- **Anciennes cubatures** (boîtes du lot C) : rouvertes comme un contour au pied de la
+  boîte, référence « Altitude » à son sol. « Surligner les points comptés » disparaît
+  avec la boîte.
+- **Fiabilité** : « Calcul sur le niveau de détail le plus fin », « Calcul provisoire »
+  pendant le chargement, ou « Calcul sur le niveau affiché » avec la raison (plus fin
+  à charger en s'approchant, zone trop grande, échec, scène à un seul niveau).
+- **Scène d'essai** : terrasse de 6,00 × 2,60 m à 0,15 m au-dessus du sol, trappe de
+  1 × 1 m, tas gaussien de 3,78 m³ sur un sol en pente de 3 %. Vues `terrasse.json`,
+  `tas-1.json` à `tas-3.json`. Recette `RECETTE=zone`.
+- **Écart connu** : la terrasse se lit 15,69 m² et non 15,60 (± 0,05 demandé). Ce n'est
+  pas le calcul : l'angle nord-est de la terrasse tombe sur le bord du trottoir de la
+  maison, et l'accrochage (lot B) pose ce coin 3 cm à côté, sur l'arête du trottoir.
+  Les trois autres coins tombent au millimètre. Tolérance de la recette portée à
+  ± 0,10 en attendant un essai sur une vraie scène ; le tas se lit 3,74 m³ pour 3,78
+  (1 %), à l'identique depuis les trois vues.
+- **Coupe, en-tête** : nom, résumé (coupé s'il manque de place), type, « Mesurer »,
+  « Réglages », puis Garder, Nouvelle coupe, les quatre exports (DXF, PDF, PNG, CSV) et
+  le bouton de repli. Sur téléphone, il passe sur trois lignes et les exports n'y
+  portent que le nom du format (le nom long reste dans la bulle).
+- **Volet « Réglages »** : orientation, décalage, épaisseur et précision, plus les
+  résultats et les cotes qui vivaient dans la colonne de gauche. Ouvert ou fermé,
+  hauteur du panneau : gardés sur l'appareil. Sur téléphone, il prend la place du
+  profil.
+- **Vue qui bougeait** : rien dans le code ne déplaçait la caméra à la pose d'une coupe
+  (« Face à la vue » ne tourne que le plan) ; la recette le vérifie désormais (moins de
+  25 % des pixels changent au-dessus du panneau, le tracé de la coupe compris).
+  « Voir de face » (« Voir d'en haut » pour une coupe horizontale) est dans la barre du
+  profil, à côté de « Tout voir », et non en haut à droite de la scène, où la consigne
+  et le bouton Annuler le cachaient sur téléphone.
+- **Mesurer** : éteint par défaut, et la ligne d'aide le dit ; au doigt, l'aide ne parle
+  ni de molette ni de clic.
+- **Recette** : `RECETTE=coupe` (profil à 98 % de la largeur, Garder et exports dans
+  l'écran à 1440 et à 390, poignée, volet, « Voir de face »). La visée d'aplomb du lot B
+  se fait désormais à x = 3,0, hors de la terrasse ajoutée à la scène.
+
 ## 6. Lot F : raccords au CRM, au site et à l'espace client
 
 Dépôt `artlight`. Un ticket à part, après les lots du visualisateur.

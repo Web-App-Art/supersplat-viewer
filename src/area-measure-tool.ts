@@ -1,25 +1,31 @@
 import { Vec3 } from 'playcanvas';
 
 import { ToolPointerHandler } from './tool-pointer-handler';
-import { worldToScreen, drawEdgeLabel, ACCENT_COLOR, accentRgba } from './tool-utils';
+import { verticalAxis } from './tool-utils';
 import { getToolContext } from './tools/context';
 import type { ToolContext } from './tools/context';
 import { setEditingReleve } from './tools/overlay';
 import type { ReleveZone } from './tools/releves-model';
 import { enregistrerOuverture } from './tools/releves-router';
 import { allerAuReleve, toTriple, toVec3, valeurTexte, vueCourante } from './tools/releves-ui';
-import { addList, addNote, addRow, addSectionTitle, addUnitField } from './tools/shell-dom';
-import { area as fmtArea, count, len, onLengthUnitChange } from './tools/unit-setting';
+import { addDetails, addList, addNote, addRow, addSectionTitle, addUnitField, el } from './tools/shell-dom';
+import { area as fmtArea, angle as fmtAngle, count, len, onLengthUnitChange, slope as fmtSlope } from './tools/unit-setting';
+import { dessinerZone, fermerContour, ongletsZone, preparerCanevas, presDuPremier, versTriple, versVec3 } from './tools/zone-dessin';
+import { aire, aireNette, aireOuverture, aireVueDessus, centroide, longueursCotes, penteZone, perimetre, planZone } from './tools/zone-math';
+import { oublierZone, publierZone, zoneAReprendre } from './tools/zone-partagee';
+import type { LienZone } from './tools/zone-partagee';
 import type { Global } from './types';
 
-// ARTLIGHT (outils v2, lot A) : la surface d'un contour.
+// ARTLIGHT (outils v2, lots A et D) : la surface d'une zone.
 //
-// - On clique les coins ; un clic sur le premier ferme le contour.
-// - Clic droit court : retire le dernier coin ; Échap : abandonne le contour.
-// - Contour fermé : les coins se glissent ; un clic à côté commence la
-//   suivante. Lot C : un contour fermé est un relevé du carnet (S1, S2…),
-//   écrit dès qu'il est fermé et suivi à chaque correction.
-// - Fermer l'outil ne perd rien ; Ctrl+Z défait chaque geste.
+// - On clique les coins ; on ferme par un double-clic, Entrée, ou un clic
+//   sur le premier coin.
+// - Clic droit court : retire le dernier coin ; Échap : abandonne le tracé.
+// - Zone fermée : les coins se glissent ; un clic à côté commence la
+//   suivante. La zone est un relevé du carnet (S1, S2…), et elle se lit
+//   aussi en Planéité et en Cubature sans la retracer (zone partagée).
+// - Lot D : surface sur le plan moyen, nette des ouvertures retirées,
+//   surface vue de dessus, pente et son sens, longueur de chaque côté.
 
 type AreaMeasureState = 'idle' | 'placing' | 'closed';
 
@@ -28,16 +34,24 @@ type V3 = [number, number, number];
 type Snapshot = {
     state: AreaMeasureState;
     points: V3[];
+    ouvertures: V3[][];
+    ouverture: V3[] | null;
     id: string | null;
 };
 
 const OWNER = 'areaMeasureMode';
 
-const CLOSE_RADIUS_SQ_MOUSE = 400;
-const CLOSE_RADIUS_SQ_TOUCH = 484;
-
 const toArr = (v: Vec3): V3 => [v.x, v.y, v.z];
-const toVec = (a: V3) => new Vec3(a[0], a[1], a[2]);
+
+type Lecture = {
+    brute: number;
+    nette: number;
+    perimetre: number;
+    dessus: number;
+    cotes: number[];
+    pente: ReturnType<typeof penteZone>;
+    centre: V3;
+};
 
 class AreaMeasureTool {
     private global: Global;
@@ -48,8 +62,17 @@ class AreaMeasureTool {
 
     private currentPoints: Vec3[] = [];
 
-    // Relevé du carnet qui porte le contour fermé.
+    // Ouvertures retirées de la surface (trémie, puits de jour…).
+    private ouvertures: Vec3[][] = [];
+
+    // Ouverture en cours de tracé, dans une zone fermée.
+    private ouverture: Vec3[] | null = null;
+
+    // Relevé du carnet qui porte la zone fermée.
     private releveId: string | null = null;
+
+    // Zone partagée avec Planéité et Cubature.
+    private lien: LienZone | null = null;
 
     private overlay: HTMLDivElement | null = null;
 
@@ -63,6 +86,8 @@ class AreaMeasureTool {
 
     private lastKey = '';
 
+    private sidesOpen = false;
+
     private offUnit: (() => void) | null = null;
 
     constructor(global: Global) {
@@ -71,21 +96,27 @@ class AreaMeasureTool {
         this.pointerHandler = new ToolPointerHandler(global, {
             owner: OWNER,
             onCanvasClick: (pos, clientX, clientY) => this.handleClick(pos, clientX, clientY),
-            getDraggablePoints: () => (this.state === 'closed' ? this.currentPoints : []),
-            getSnapPoints: () => this.currentPoints,
-            getAnchor: () => (this.state === 'placing' && this.currentPoints.length ? this.currentPoints[this.currentPoints.length - 1] : null),
+            getDraggablePoints: () => (this.state === 'closed' && !this.ouverture ? this.currentPoints : []),
+            getSnapPoints: () => (this.ouverture ? [...this.currentPoints, ...this.ouverture] : this.currentPoints),
+            getAnchor: () => this.anchor(),
             dragOnSurface: () => true,
-            isTracing: () => this.state === 'placing',
+            isTracing: () => this.state === 'placing' || !!this.ouverture,
             removeLastPoint: () => this.removeLastPoint(),
-            abandonTracing: () => this.abandon(),
+            abandonTracing: () => this.abandonTracing(),
+            closeTracing: () => this.closeTracing(),
+            closeLabel: () => this.ctx.say(this.ouverture ? 'history.opening-added' : 'history.area-closed'),
             snapshot: () => this.snapshot(),
             restore: s => this.restore(s as Snapshot),
-            clickLabel: () => this.ctx.say(this.clickWillClose() ? 'history.area-closed' : 'history.point-added')
+            clickLabel: () => this.ctx.say(this.clickWillClose() ? (this.ouverture ? 'history.opening-added' : 'history.area-closed') : 'history.point-added')
         });
     }
 
     private get ctx(): ToolContext {
         return getToolContext();
+    }
+
+    private get up(): V3 {
+        return toArr(verticalAxis(this.global));
     }
 
     activate() {
@@ -104,6 +135,8 @@ class AreaMeasureTool {
 
         this.pointerHandler.activate();
         this.offUnit = onLengthUnitChange(() => this.refresh());
+
+        this.adoptSharedZone();
 
         this.updateHandler = () => {
             this.render();
@@ -124,6 +157,8 @@ class AreaMeasureTool {
         this.offUnit?.();
         this.offUnit = null;
 
+        // Une ouverture à moitié tracée ne survit pas à la fermeture.
+        this.ouverture = null;
         this.sync();
         setEditingReleve(OWNER, null);
         this.pointerHandler.deactivate();
@@ -145,21 +180,59 @@ class AreaMeasureTool {
         this.pointerHandler.destroy();
     }
 
+    // ── Zone partagée ──
+
+    // À l'ouverture : la zone fermée ou corrigée entre-temps dans Planéité ou
+    // Cubature remplace celle qu'on montrait. Une autre zone commence un
+    // autre relevé ; celui d'avant reste au carnet.
+    private adoptSharedZone() {
+        if (this.state === 'placing') return;
+        const z = zoneAReprendre(this.lien);
+        if (!z) return;
+        if (!this.lien || this.lien.id !== z.id) {
+            this.sync();
+            this.releveId = null;
+            this.ouvertures = [];
+        }
+        this.lien = { id: z.id, version: z.version };
+        this.currentPoints = z.points.map(versVec3);
+        this.state = 'closed';
+        this.pointerHandler.reset();
+    }
+
+    private publish() {
+        if (this.state !== 'closed' || this.currentPoints.length < 3) return;
+        this.lien = publierZone(this.lien, this.currentPoints.map(versTriple));
+    }
+
     // ── Gestes ──
 
-    // Le prochain clic fermerait-il le contour (près du premier coin) ?
+    private anchor(): Vec3 | null {
+        if (this.ouverture?.length) return this.ouverture[this.ouverture.length - 1];
+        if (this.state === 'placing' && this.currentPoints.length) return this.currentPoints[this.currentPoints.length - 1];
+        return null;
+    }
+
+    // Le prochain clic fermerait-il le tracé (près de son premier sommet) ?
     private clickWillClose() {
-        if (this.state !== 'placing' || this.currentPoints.length < 3) return false;
-        const first = worldToScreen(this.global.camera, this.currentPoints[0]);
-        if (first.behind) return false;
-        const dx = this.pointerHandler.mouseX - first.x;
-        const dy = this.pointerHandler.mouseY - first.y;
-        return dx * dx + dy * dy < (this.ctx.isTouch ? CLOSE_RADIUS_SQ_TOUCH : CLOSE_RADIUS_SQ_MOUSE);
+        const touch = this.ctx.isTouch();
+        const { mouseX, mouseY } = this.pointerHandler;
+        if (this.ouverture) return presDuPremier(this.global.camera, this.ouverture, mouseX, mouseY, touch);
+        if (this.state !== 'placing') return false;
+        return presDuPremier(this.global.camera, this.currentPoints, mouseX, mouseY, touch);
     }
 
     private handleClick(pos: Vec3, clientX: number, clientY: number) {
-        if (this.state === 'idle') {
+        const touch = this.ctx.isTouch();
+        if (this.ouverture) {
+            if (presDuPremier(this.global.camera, this.ouverture, clientX, clientY, touch)) {
+                this.closeOpening();
+                return;
+            }
+            this.ouverture.push(pos.clone());
+        } else if (this.state === 'idle') {
             this.currentPoints = [pos.clone()];
+            this.ouvertures = [];
             this.state = 'placing';
         } else if (this.state === 'closed') {
             if (this.pointerHandler.selectedIndex >= 0) {
@@ -170,68 +243,143 @@ class AreaMeasureTool {
             // La surface reste dans le carnet, la suivante commence.
             this.sync();
             this.releveId = null;
+            this.lien = null;
             this.currentPoints = [pos.clone()];
+            this.ouvertures = [];
             this.state = 'placing';
         } else if (this.state === 'placing') {
-            // Fermer en cliquant le premier coin.
-            if (this.currentPoints.length >= 3) {
-                const firstScreen = worldToScreen(this.global.camera, this.currentPoints[0]);
-                if (!firstScreen.behind) {
-                    const sdx = clientX - firstScreen.x;
-                    const sdy = clientY - firstScreen.y;
-                    if (sdx * sdx + sdy * sdy < (this.ctx.isTouch ? CLOSE_RADIUS_SQ_TOUCH : CLOSE_RADIUS_SQ_MOUSE)) {
-                        this.state = 'closed';
-                        this.refresh();
-                        return;
-                    }
-                }
+            if (presDuPremier(this.global.camera, this.currentPoints, clientX, clientY, touch)) {
+                this.closeZone();
+                return;
             }
             this.currentPoints.push(pos.clone());
         }
         this.refresh();
     }
 
+    // Entrée, double-clic ou bouton de la consigne.
+    private closeTracing() {
+        if (this.ouverture) this.closeOpening();
+        else this.closeZone();
+    }
+
+    private closeZone() {
+        if (this.state !== 'placing') return;
+        const pts = fermerContour(this.currentPoints);
+        if (pts.length < 3) return;
+        this.currentPoints = pts;
+        this.state = 'closed';
+        this.lien = null;
+        this.publish();
+        this.refresh();
+    }
+
+    private closeOpening() {
+        if (!this.ouverture) return;
+        const pts = fermerContour(this.ouverture);
+        if (pts.length < 3) return;
+        this.ouvertures.push(pts);
+        this.ouverture = null;
+        this.refresh();
+    }
+
     private closeFromButton() {
-        if (this.state !== 'placing' || this.currentPoints.length < 3) return;
-        this.pointerHandler.track(this.ctx.say('history.area-closed'), () => {
-            this.state = 'closed';
+        this.pointerHandler.track(this.ctx.say(this.ouverture ? 'history.opening-added' : 'history.area-closed'), () => this.closeTracing());
+    }
+
+    private removeLastPoint() {
+        if (this.ouverture) {
+            this.ouverture.pop();
+            if (!this.ouverture.length) this.ouverture = null;
+        } else {
+            this.currentPoints.pop();
+            if (this.currentPoints.length === 0) this.state = 'idle';
+        }
+        this.refresh();
+    }
+
+    private abandonTracing() {
+        if (this.ouverture) {
+            this.ouverture = null;
+            this.refresh();
+            return;
+        }
+        this.abandon();
+    }
+
+    private startOpening() {
+        if (this.state !== 'closed' || this.ouverture) return;
+        this.pointerHandler.track(this.ctx.say('history.opening-started'), () => {
+            this.ouverture = [];
+            this.pointerHandler.selectedIndex = -1;
             this.refresh();
         });
     }
 
-    private removeLastPoint() {
-        this.currentPoints.pop();
-        if (this.currentPoints.length === 0) this.state = 'idle';
-        this.refresh();
+    private removeOpening(i: number) {
+        this.pointerHandler.track(this.ctx.say('history.opening-removed'), () => {
+            this.ouvertures.splice(i, 1);
+            this.refresh();
+        });
+    }
+
+    // ── Lecture ──
+
+    private lecture(): Lecture | null {
+        if (this.state !== 'closed' || this.currentPoints.length < 3) return null;
+        const pts = this.currentPoints.map(toArr);
+        const ouv = this.ouvertures.map(o => o.map(toArr));
+        const up = this.up;
+        const brute = aire(pts);
+        const dessus = Math.max(0, aireVueDessus(pts, up) - ouv.reduce((s, o) => s + aireVueDessus(o, up), 0));
+        return {
+            brute,
+            nette: ouv.length ? aireNette(pts, ouv, up) : brute,
+            perimetre: perimetre(pts, true),
+            dessus,
+            cotes: longueursCotes(pts, true),
+            pente: penteZone(pts, up),
+            centre: centroide(pts)
+        };
     }
 
     // ── Carnet ──
 
-    // Écrit le contour fermé dans le carnet (ou l'y met à jour). Un contour
-    // dont le relevé a été effacé ailleurs est lâché.
+    // Écrit la zone fermée dans le carnet (ou l'y met à jour). Une zone
+    // dont le relevé a été effacé ailleurs est lâchée.
     private sync() {
         const store = this.ctx.releves;
         if (this.releveId && !store.isMine(this.releveId)) {
             this.releveId = null;
             this.currentPoints = [];
+            this.ouvertures = [];
+            this.ouverture = null;
             this.state = 'idle';
             this.pointerHandler.reset();
             return;
         }
-        if (this.state !== 'closed' || this.currentPoints.length < 3) return;
+        const l = this.lecture();
+        if (!l) return;
         const points = this.currentPoints.map(toTriple);
         const old = store.get(this.releveId);
-        const centre = points.reduce<V3>((c, p) => [c[0] + p[0] / points.length, c[1] + p[1] / points.length, c[2] + p[2] / points.length], [0, 0, 0]);
+        const resultats: Record<string, number> = {
+            aire: l.nette,
+            perimetre: l.perimetre,
+            aireDessus: l.dessus
+        };
+        if (this.ouvertures.length) resultats.aireBrute = l.brute;
+        if (l.pente) resultats.pente = l.pente.ratio;
         const r = store.upsert({
             id: this.releveId ?? undefined,
             type: 'zone',
             lecture: 'surface',
             points,
-            ouvertures: [],
-            resultats: { aire: this.calculateArea(this.currentPoints), perimetre: this.perimeter(this.currentPoints, true) },
-            vue: old?.vue ?? vueCourante(this.global, centre)
+            ouvertures: this.ouvertures.map(o => o.map(toTriple)),
+            resultats,
+            vue: old?.vue ?? vueCourante(this.global, l.centre)
         });
         this.releveId = r.id;
+        this.publish();
     }
 
     // Rouvre une surface du carnet pour la corriger.
@@ -239,17 +387,25 @@ class AreaMeasureTool {
         this.sync();
         this.releveId = r.id;
         this.currentPoints = r.points.map(toVec3);
+        this.ouvertures = (r.ouvertures ?? []).map(o => o.map(toVec3));
+        this.ouverture = null;
         this.state = 'closed';
+        this.lien = null;
+        this.publish();
         this.pointerHandler.reset();
         this.refresh();
     }
 
-    // Abandonne le contour ; une surface fermée (« Effacer ») quitte le
+    // Abandonne le tracé ; une surface fermée (« Effacer ») quitte le
     // carnet.
     private abandon() {
         if (this.releveId) this.ctx.releves.remove(this.releveId);
+        oublierZone(this.lien);
         this.releveId = null;
+        this.lien = null;
         this.currentPoints = [];
+        this.ouvertures = [];
+        this.ouverture = null;
         this.state = 'idle';
         this.pointerHandler.reset();
         this.refresh();
@@ -262,8 +418,12 @@ class AreaMeasureTool {
 
     private deleteKept(id: string) {
         const done = this.pointerHandler.track(this.ctx.say('history.area-cleared'), () => {
-            this.ctx.releves.remove(id);
-            this.refresh();
+            if (id === this.releveId) {
+                this.abandon();
+            } else {
+                this.ctx.releves.remove(id);
+                this.refresh();
+            }
         });
         if (done) this.offerUndo();
     }
@@ -274,8 +434,9 @@ class AreaMeasureTool {
     }
 
     private copyCurrent() {
-        if (this.state !== 'closed') return;
-        const text = fmtArea(this.calculateArea(this.currentPoints));
+        const l = this.lecture();
+        if (!l) return;
+        const text = fmtArea(l.nette);
         navigator.clipboard?.writeText(text).then(
             () => this.ctx.hint.flash(this.ctx.say('measure.copied', { value: text }), 2500),
             () => this.ctx.hint.flash(this.ctx.say('measure.copy-failed'), 2500)
@@ -289,15 +450,20 @@ class AreaMeasureTool {
         return {
             state: this.state,
             points: this.currentPoints.map(toArr),
+            ouvertures: this.ouvertures.map(o => o.map(toArr)),
+            ouverture: this.ouverture ? this.ouverture.map(toArr) : null,
             id: this.releveId
         };
     }
 
     private restore(s: Snapshot) {
         this.state = s.state;
-        this.currentPoints = s.points.map(toVec);
+        this.currentPoints = s.points.map(versVec3);
+        this.ouvertures = s.ouvertures.map(o => o.map(versVec3));
+        this.ouverture = s.ouverture ? s.ouverture.map(versVec3) : null;
         this.releveId = s.id;
         this.pointerHandler.reset();
+        this.publish();
         this.refresh();
     }
 
@@ -311,23 +477,33 @@ class AreaMeasureTool {
         this.buildPanel();
     }
 
+    private closeButton(label: string) {
+        const close = document.createElement('button');
+        close.className = 'tool-btn primary';
+        close.textContent = label;
+        close.addEventListener('click', () => this.closeFromButton());
+        return close;
+    }
+
     private updateHint() {
         const ctx = this.ctx;
         const keys = [
             { key: ctx.say('keys.right-click'), label: ctx.say('keys.remove-point') },
             { key: ctx.say('keys.esc'), label: ctx.say('keys.abandon') }
         ];
+        const closeKeys = [{ key: ctx.say('keys.enter'), label: ctx.say('keys.close-zone') }, ...keys];
         const n = this.currentPoints.length;
-        if (this.state === 'idle') {
+        if (this.ouverture) {
+            const m = this.ouverture.length;
+            ctx.hint.set(OWNER, m < 3 ?
+                { text: ctx.say('area.hint.opening'), keys: [{ key: ctx.say('keys.esc'), label: ctx.say('keys.abandon-opening') }] } :
+                { text: ctx.say('area.hint.opening-close'), keys: closeKeys, extra: [this.closeButton(ctx.say('area.opening-close'))] });
+        } else if (this.state === 'idle') {
             ctx.hint.set(OWNER, { step: 1, of: 3, text: ctx.say('area.hint.first') });
         } else if (this.state === 'placing' && n < 3) {
             ctx.hint.set(OWNER, { step: 2, of: 3, text: ctx.say('area.hint.next'), keys });
         } else if (this.state === 'placing') {
-            const close = document.createElement('button');
-            close.className = 'tool-btn primary';
-            close.textContent = ctx.say('area.close');
-            close.addEventListener('click', () => this.closeFromButton());
-            ctx.hint.set(OWNER, { step: 3, of: 3, text: ctx.say('area.hint.close'), keys, extra: [close] });
+            ctx.hint.set(OWNER, { step: 3, of: 3, text: ctx.say('area.hint.close'), keys: closeKeys, extra: [this.closeButton(ctx.say('area.close'))] });
         } else {
             ctx.hint.set(OWNER, { text: ctx.say('area.hint.done'), keys: [{ key: 'Ctrl Z', label: ctx.say('keys.undo') }] });
         }
@@ -336,6 +512,7 @@ class AreaMeasureTool {
     private buildPanel() {
         const ctx = this.ctx;
         const body = ctx.shell.open(OWNER, ctx.say('area.title'));
+        ongletsZone(ctx, OWNER);
         body.textContent = '';
 
         this.detail = document.createElement('div');
@@ -343,6 +520,24 @@ class AreaMeasureTool {
         body.appendChild(this.detail);
         this.lastKey = '';
         this.updateDetail();
+
+        if (this.state === 'closed') {
+            addSectionTitle(body, ctx.say('area.openings', { n: this.ouvertures.length }));
+            if (this.ouvertures.length) {
+                const plan = planZone(this.currentPoints.map(toArr), this.up);
+                addList(body, this.ouvertures.map((o, i) => ({
+                    name: ctx.say('area.opening', { n: i + 1 }),
+                    value: fmtArea(plan ? aireOuverture(o.map(toArr), plan.n) : aire(o.map(toArr))),
+                    onDelete: () => this.removeOpening(i)
+                })));
+            }
+            const add = el('button', 'tool-btn', ctx.say(this.ouverture ? 'area.opening-tracing' : 'area.opening-add'));
+            add.dataset.action = 'ouverture';
+            add.disabled = !!this.ouverture;
+            add.addEventListener('click', () => this.startOpening());
+            body.appendChild(add);
+            addNote(body, ctx.say('area.openings-note'));
+        }
 
         addUnitField(body);
 
@@ -369,218 +564,76 @@ class AreaMeasureTool {
         ]);
     }
 
-    // Surface en grand, périmètre et nombre de coins ; refait pendant un
-    // glisser (seulement si les coins ont bougé).
+    // Surface en grand, puis le reste ; refait pendant un glisser
+    // (seulement si les coins ont bougé).
     private updateDetail() {
         const ctx = this.ctx;
-        const el = this.detail;
-        if (!el) return;
-        const key = `${this.state}|${this.currentPoints.map(p => `${p.x},${p.y},${p.z}`).join(';')}`;
+        const host = this.detail;
+        if (!host) return;
+        const key = `${this.state}|${this.currentPoints.map(p => `${p.x},${p.y},${p.z}`).join(';')}|${this.ouvertures.length}`;
         if (key === this.lastKey) return;
         this.lastKey = key;
-        el.textContent = '';
+        host.textContent = '';
 
         const pts = this.currentPoints;
-        if (this.state !== 'closed') {
+        const l = this.lecture();
+        if (!l) {
             ctx.shell.setSummary(OWNER, '');
-            addNote(el, ctx.say(this.state === 'idle' ? 'area.empty' : 'area.waiting', { n: pts.length }));
-            if (pts.length >= 2) addRow(el, ctx.say('area.traced'), len(this.perimeter(pts, false)));
+            addNote(host, ctx.say(this.state === 'idle' ? 'area.empty' : 'area.waiting', { n: pts.length }));
+            if (pts.length >= 2) addRow(host, ctx.say('area.traced'), len(perimetre(pts.map(toArr), false)));
             return;
         }
 
-        ctx.shell.setSummary(OWNER, fmtArea(this.calculateArea(pts)));
-        addRow(el, ctx.say('area.perimeter'), len(this.perimeter(pts, true)));
-        addRow(el, ctx.say('area.corners'), count(pts.length));
-        addNote(el, ctx.say('area.plane-note'));
-    }
-
-    private perimeter(points: Vec3[], closed: boolean) {
-        let sum = 0;
-        for (let i = 0; i < points.length - 1; i++) sum += points[i].distance(points[i + 1]);
-        if (closed && points.length >= 3) sum += points[points.length - 1].distance(points[0]);
-        return sum;
+        ctx.shell.setSummary(OWNER, fmtArea(l.nette));
+        if (this.ouvertures.length) {
+            addRow(host, ctx.say('area.gross'), fmtArea(l.brute));
+        }
+        addRow(host, ctx.say('area.perimeter'), len(l.perimetre));
+        addRow(host, ctx.say('area.top-view'), fmtArea(l.dessus), ctx.say('area.top-view-title'));
+        if (l.pente) {
+            addRow(host, ctx.say('area.slope'), `${fmtSlope(l.pente.ratio)} · ${fmtAngle(l.pente.angle * 180 / Math.PI)}`, ctx.say('area.slope-title'));
+        } else {
+            addRow(host, ctx.say('area.slope'), ctx.say('area.slope-steep'));
+        }
+        const sides = addDetails(host, ctx.say('area.sides', { n: count(l.cotes.length) }), this.sidesOpen, (open) => {
+            this.sidesOpen = open;
+        });
+        l.cotes.forEach((c, i) => addRow(sides, ctx.say('area.side', { n: i + 1 }), len(c)));
+        addNote(host, ctx.say('area.plane-note'));
     }
 
     // ── Rendu ──
 
     private render() {
         if (!this.drawCanvas) return;
-
-        const dpr = window.devicePixelRatio || 1;
-        const width = window.innerWidth;
-        const height = window.innerHeight;
-
-        if (this.drawCanvas.width !== width * dpr || this.drawCanvas.height !== height * dpr) {
-            this.drawCanvas.width = width * dpr;
-            this.drawCanvas.height = height * dpr;
-            this.drawCanvas.style.width = `${width}px`;
-            this.drawCanvas.style.height = `${height}px`;
-        }
-
-        const ctx = this.drawCanvas.getContext('2d');
-        ctx.clearRect(0, 0, this.drawCanvas.width, this.drawCanvas.height);
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        const ctx2d = preparerCanevas(this.drawCanvas);
 
         // Les surfaces gardées sont dessinées par le calque des relevés ;
         // celle qu'on corrige ici, par l'outil.
         setEditingReleve(OWNER, this.releveId);
 
-        if (this.currentPoints.length > 0) {
-            this.drawPolygon(ctx, this.currentPoints, this.state === 'closed');
+        if (!this.currentPoints.length) return;
+        const closed = this.state === 'closed';
+        const l = closed ? this.lecture() : null;
+        let pente: { de: Vec3; vers: Vec3 } | undefined;
+        if (l?.pente?.sens && l.pente.ratio > 0.002) {
+            const de = versVec3(l.centre);
+            const s = l.pente.sens;
+            const portee = Math.min(1, Math.sqrt(l.brute) / 4);
+            pente = { de, vers: new Vec3(de.x + s[0] * portee, de.y + s[1] * portee, de.z + s[2] * portee) };
         }
-    }
-
-    private drawTag(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, size: number) {
-        ctx.font = `bold ${size}px Arial`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        const metrics = ctx.measureText(text);
-        const pw = 8, ph = 4;
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
-        ctx.beginPath();
-        ctx.roundRect(x - metrics.width / 2 - pw, y - size / 2 - ph, metrics.width + pw * 2, size + ph * 2, 4);
-        ctx.fill();
-        ctx.fillStyle = '#FFFFFF';
-        ctx.fillText(text, x, y);
-    }
-
-    private drawPolygon(ctx: CanvasRenderingContext2D, points: Vec3[], closed: boolean) {
-        const camera = this.global.camera;
-        const screenPoints = points.map(p => worldToScreen(camera, p));
-        const allVisible = screenPoints.every(s => !s.behind);
-        if (!allVisible) return;
-
-        // Draw filled polygon
-        if (closed && screenPoints.length >= 3) {
-            ctx.beginPath();
-            ctx.moveTo(screenPoints[0].x, screenPoints[0].y);
-            for (let i = 1; i < screenPoints.length; i++) {
-                ctx.lineTo(screenPoints[i].x, screenPoints[i].y);
-            }
-            ctx.closePath();
-            ctx.fillStyle = accentRgba(0.2);
-            ctx.fill();
-        }
-
-        // Draw edges
-        ctx.strokeStyle = ACCENT_COLOR;
-        ctx.lineWidth = 2;
-        for (let i = 0; i < screenPoints.length - 1; i++) {
-            ctx.beginPath();
-            ctx.moveTo(screenPoints[i].x, screenPoints[i].y);
-            ctx.lineTo(screenPoints[i + 1].x, screenPoints[i + 1].y);
-            ctx.stroke();
-        }
-
-        // Close line
-        if (closed && screenPoints.length >= 3) {
-            ctx.beginPath();
-            ctx.moveTo(screenPoints[screenPoints.length - 1].x, screenPoints[screenPoints.length - 1].y);
-            ctx.lineTo(screenPoints[0].x, screenPoints[0].y);
-            ctx.stroke();
-        }
-
-        // Preview line to cursor
-        if (!closed && this.state === 'placing' && screenPoints.length > 0) {
-            const last = screenPoints[screenPoints.length - 1];
-            ctx.beginPath();
-            ctx.moveTo(last.x, last.y);
-            ctx.lineTo(this.pointerHandler.mouseX, this.pointerHandler.mouseY);
-            ctx.setLineDash([6, 4]);
-            ctx.stroke();
-            ctx.setLineDash([]);
-        }
-
-        // Draw pins
-        for (let i = 0; i < screenPoints.length; i++) {
-            const sp = screenPoints[i];
-            const isSelected = closed && i === this.pointerHandler.selectedIndex;
-            const pinRadius = isSelected ? 8 : 6;
-            ctx.beginPath();
-            ctx.arc(sp.x, sp.y, pinRadius, 0, Math.PI * 2);
-            ctx.fillStyle = isSelected ? '#FFFFFF' : ACCENT_COLOR;
-            ctx.fill();
-            ctx.strokeStyle = isSelected ? ACCENT_COLOR : '#FFFFFF';
-            ctx.lineWidth = 2;
-            ctx.stroke();
-        }
-
-        // Draw gizmo on selected point
-        if (closed && this.pointerHandler.selectedIndex >= 0) {
-            const selIdx = this.pointerHandler.selectedIndex;
-            if (selIdx < points.length) {
-                this.pointerHandler.renderGizmo(ctx, camera, points[selIdx]);
-            }
-        }
-
-        // Draw distance labels on edges
-        for (let i = 0; i < screenPoints.length - 1; i++) {
-            drawEdgeLabel(ctx, points[i], points[i + 1], screenPoints[i], screenPoints[i + 1]);
-        }
-        if (closed && screenPoints.length >= 3) {
-            drawEdgeLabel(ctx, points[points.length - 1], points[0], screenPoints[screenPoints.length - 1], screenPoints[0]);
-        }
-
-        // Surface au centre du contour fermé.
-        if (closed && screenPoints.length >= 3) {
-            let cx = 0, cy = 0;
-            for (const sp of screenPoints) {
-                cx += sp.x;
-                cy += sp.y;
-            }
-            this.drawTag(ctx, fmtArea(this.calculateArea(points)), cx / screenPoints.length, cy / screenPoints.length, 14);
-        }
-    }
-
-    private calculateArea(points: Vec3[]): number {
-        if (points.length < 3) return 0;
-
-        const normal = new Vec3(0, 0, 0);
-        for (let i = 0; i < points.length; i++) {
-            const curr = points[i];
-            const next = points[(i + 1) % points.length];
-            normal.x += (curr.y - next.y) * (curr.z + next.z);
-            normal.y += (curr.z - next.z) * (curr.x + next.x);
-            normal.z += (curr.x - next.x) * (curr.y + next.y);
-        }
-        const len = normal.length();
-        if (len < 1e-10) return 0;
-        normal.mulScalar(1 / len);
-
-        const absX = Math.abs(normal.x);
-        const absY = Math.abs(normal.y);
-        const absZ = Math.abs(normal.z);
-
-        let up: Vec3;
-        if (absX <= absY && absX <= absZ) {
-            up = new Vec3(1, 0, 0);
-        } else if (absY <= absZ) {
-            up = new Vec3(0, 1, 0);
-        } else {
-            up = new Vec3(0, 0, 1);
-        }
-
-        const uAxis = new Vec3().cross(up, normal).normalize();
-        const vAxis = new Vec3().cross(normal, uAxis).normalize();
-
-        const origin = points[0];
-        const coords2d: { u: number; v: number }[] = [];
-        for (const p of points) {
-            const d = new Vec3().sub2(p, origin);
-            coords2d.push({
-                u: d.dot(uAxis),
-                v: d.dot(vAxis)
-            });
-        }
-
-        let area = 0;
-        for (let i = 0; i < coords2d.length; i++) {
-            const j = (i + 1) % coords2d.length;
-            area += coords2d[i].u * coords2d[j].v;
-            area -= coords2d[j].u * coords2d[i].v;
-        }
-
-        return Math.abs(area) / 2;
+        dessinerZone(ctx2d, this.global.camera, {
+            points: this.currentPoints,
+            ferme: closed,
+            enCours: this.state === 'placing',
+            souris: { x: this.pointerHandler.mouseX, y: this.pointerHandler.mouseY },
+            selection: this.pointerHandler.selectedIndex,
+            handler: this.pointerHandler,
+            ouvertures: this.ouvertures,
+            ouverture: this.ouverture ?? undefined,
+            etiquette: l ? fmtArea(l.nette) : undefined,
+            pente
+        });
     }
 }
 
