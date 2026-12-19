@@ -1053,7 +1053,33 @@ const coupe = async (browser) => {
     const face = await changement(page, avantFace, apresFace, Math.round(panneau2.y - 10));
     check('coupe : « Voir de face » place la vue face à la coupe', face > 0.4, `${Math.round(face * 100)} % des pixels changent`);
     await shot(page, 'coupe-04-de-face');
+    // Recliquer le bouton de la Coupe la referme sans que le clic, passé à
+    // travers la barre, déplace le plan dans la scène (retour du 19/12/2026).
     await setTool(page, false, 'section', false);
+    check('coupe : recliquer le bouton la referme', !(await isOn(page, 'section')));
+    // Rouvrir puis refermer la Coupe sans la changer ne la garde pas deux fois.
+    const coupesAuCarnet = async () => {
+        await page.waitForTimeout(600);
+        return page.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith('artlight.releves.v1:'))
+            .reduce((n, k) => n + (JSON.parse(localStorage.getItem(k) ?? '{}').releves ?? []).filter(r => r.type === 'coupe').length, 0));
+    };
+    const coupes1 = await coupesAuCarnet();
+    await setTool(page, false, 'section', true);
+    await page.waitForTimeout(2500);
+    await setTool(page, false, 'section', false);
+    const coupes2 = await coupesAuCarnet();
+    check('coupe : rouvrir puis refermer ne la garde pas une seconde fois', coupes1 >= 1 && coupes2 === coupes1, `${coupes1} → ${coupes2}`);
+    // Un clic sur un bouton de la barre des outils n'est jamais un clic dans
+    // la scène : Mesure active, « Aide » ne pose aucun point sous le bouton.
+    const histoire = () => page.evaluate(() => document.getElementById('toolUndo')?.title ?? '');
+    await setTool(page, false, 'measure', true);
+    const avantAide = await histoire();
+    await press(page, false, 'info');
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(400);
+    const apresAide = await histoire();
+    check('barre : un bouton de la barre ne pose pas de point dans la scène', apresAide === avantAide, `${avantAide} → ${apresAide}`);
+    await setTool(page, false, 'measure', false);
     check('coupe : aucune erreur de page', errors.length === 0, errors.join(' | '));
     await ctx.close();
 

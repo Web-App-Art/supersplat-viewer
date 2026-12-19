@@ -674,6 +674,10 @@ class SectionTool {
 
     private measure: ProfileMeasure | null = null;
 
+    // La coupe était gardée au carnet, sans changement, quand l'outil s'est
+    // fermé : elle revient telle quelle à la réouverture.
+    private fermeeGardee = false;
+
     private hover: ProfilePoint | null = null;
 
     // Règle sur le profil (TKT-246). Portée posée par deux clics sur le
@@ -815,8 +819,15 @@ class SectionTool {
         };
         document.addEventListener('keydown', this.keyHandler);
 
-        // La coupe de la fois précédente revient, recalculée.
-        if (this.state === 'done') {
+        // La coupe de la fois précédente revient. Gardée au carnet à la
+        // fermeture, elle revient telle qu'elle y est (profil, mesure, règle),
+        // liée à elle : la refermer sans la changer ne la garde pas deux fois,
+        // la changer met à jour la même coupe. Sinon, elle est recalculée.
+        const retour = this.fermeeGardee ? this.linkState().item : null;
+        this.fermeeGardee = false;
+        if (this.state === 'done' && retour) {
+            this.reopen(retour);
+        } else if (this.state === 'done') {
             this.up = verticalAxis(this.global);
             this.analyze();
             this.showPanel();
@@ -843,6 +854,7 @@ class SectionTool {
         }
 
         this.autoKeep();
+        this.fermeeGardee = this.linkState().clean;
         setEditingReleve(OWNER, null);
         this.active = false;
         this.pointerHandler.deactivate();
@@ -854,7 +866,9 @@ class SectionTool {
         this.highlight.clear();
         this.folder.unmount();
         this.folder.setOpen(null);
-        this.link = null;
+        // Le lien vers la coupe gardée reste : la coupe revient à la
+        // réouverture de l'outil, et la refermer sans l'avoir changée ne
+        // l'ajoute pas une seconde fois au carnet (retour du 19/12/2026).
         this.releveOuvert = null;
 
         if (this.overlay) {
