@@ -1,12 +1,15 @@
 import { BoundingBox, Vec3 } from 'playcanvas';
 
 import { formatCoordsInline } from './coordinates';
+import { SplatBoxHighlight } from './splat-highlight';
 import { createSegmented } from './tool-panel';
 import { ToolPointerHandler } from './tool-pointer-handler';
-import { displayedLodInBox, getSplatCenters, loadFinestCenters, verticalAxis, worldToScreen } from './tool-utils';
+import { ACCENT_COLOR, accentRgba, displayedLodInBox, drawEdgeLabel, getSplatCenters, loadFinestCenters, verticalAxis, worldToScreen } from './tool-utils';
 import type { FinestResult, SplatCenters } from './tool-utils';
+import { cubatureBoite } from './tools/boite-math';
+import type { ResultatBoite } from './tools/boite-math';
 import { getToolContext } from './tools/context';
-import type { ToolContext } from './tools/context';
+import type { Capture, ToolContext } from './tools/context';
 import { setEditingReleve } from './tools/overlay';
 import { centersToWorld } from './tools/probe';
 import type { ReleveZone } from './tools/releves-model';
@@ -17,7 +20,7 @@ import { area as fmtArea, ctl, len, num, onLengthUnitChange, vol } from './tools
 import { dessinerZone, fermerContour, ongletsZone, preparerCanevas, presDuPremier, versTriple, versVec3 } from './tools/zone-dessin';
 import { centroide, cubature, planAltitude, planSolAutour, planTroisPoints, repere } from './tools/zone-math';
 import type { ModeReference, ResultatCubature } from './tools/zone-math';
-import { oublierZone, publierZone, zoneAReprendre } from './tools/zone-partagee';
+import { oublierZone, prendreDemandeContour, publierZone, zoneAReprendre } from './tools/zone-partagee';
 import type { LienZone } from './tools/zone-partagee';
 import type { Global } from './types';
 
@@ -32,21 +35,37 @@ import type { Global } from './types';
 // 3. Le volume au-dessus du plan (tas, remblai) et en dessous (creux), lus
 //    sur le détail le plus fin du modèle (zone-math.ts, `cubature`).
 //
-// Remplace la boîte à poignées (TKT-170). Une cubature gardée en boîte se
-// rouvre en contour : son emprise, à l'altitude du fond de la boîte.
-// Voir docs/outils-v2.md, §5.2.
+// La boîte à poignées (TKT-170) est revenue après l'essai de Maxime du
+// 19/12/2026 (« plus simple avec le cube ») : c'est la forme par défaut, le
+// contour la seconde, pour un tas ou un trou de forme libre. Les deux formes
+// gardent chacune leur tracé et leur relevé ; une cubature gardée en boîte se
+// rouvre en boîte. Ouverte depuis l'onglet d'une zone (Surface, Planéité),
+// la Cubature s'ouvre en contour, sur cette zone.
+// Voir docs/outils-v2.md, §5.2 et §5.2 bis.
 
 type VolumeState = 'idle' | 'placing' | 'closed';
+
+type Forme = 'boite' | 'contour';
+
+type BoiteState = 'idle' | 'placed';
 
 type V3 = [number, number, number];
 
 type Snapshot = {
+    forme: Forme;
     state: VolumeState;
     points: V3[];
     mode: ModeReference;
     refPoints: V3[];
     altitude: number | null;
     id: string | null;
+    boite: {
+        state: BoiteState;
+        center: V3;
+        halfExtents: V3;
+        yaw: number;
+        id: string | null;
+    };
 };
 
 // Fiabilité du détail lu : tout le détail (modèle simple ou niveau 0 du
@@ -75,10 +94,28 @@ const MARGE = 0.5;
 const HAUTEUR_LUE = 30;
 const RECOMPUTE_DELAY = 150;
 
+// Boîte : une poignée par face (±X, ±Y, ±Z locaux), puis le centre en dernier
+// pour que les faces restent attrapables quand la boîte est petite à l'écran.
+const FACE_HANDLES: { axis: 0 | 1 | 2; sign: 1 | -1 }[] = [
+    { axis: 0, sign: 1 }, { axis: 0, sign: -1 },
+    { axis: 1, sign: 1 }, { axis: 1, sign: -1 },
+    { axis: 2, sign: 1 }, { axis: 2, sign: -1 }
+];
+const CENTER_HANDLE = FACE_HANDLES.length;
+const DEFAULT_SIZE = 1;             // m, arête de la boîte posée au clic
+const MIN_HALF_EXTENT = 0.005;      // m, une boîte ne descend pas sous 1 cm
+const MARGE_BOITE = 0.05;           // m, autour de la boîte à la lecture
+// Sous ce nombre de points dans la boîte, la mesure est grossière : en LOD,
+// c'est le signe qu'un niveau de détail faible est lu à cet endroit.
+const LOW_DENSITY_POINTS = 1000;
+
 class VolumeTool {
     private global: Global;
 
     private pointerHandler: ToolPointerHandler;
+
+    // Forme montée : la boîte par défaut, le contour au choix.
+    private forme: Forme = 'boite';
 
     private state: VolumeState = 'idle';
 
@@ -122,24 +159,64 @@ class VolumeTool {
 
     private updateHandler: ((dt: number) => void) | null = null;
 
+    // ── Boîte ──
+
+    private boiteState: BoiteState = 'idle';
+
+    // Boîte orientée : centre, demi-dimensions sur ses axes locaux, lacet
+    // autour de Y (le fond reste horizontal).
+    private center = new Vec3();
+
+    private halfExtents = new Vec3(DEFAULT_SIZE / 2, DEFAULT_SIZE / 2, DEFAULT_SIZE / 2);
+
+    private yaw = 0;
+
+    private axes = [new Vec3(1, 0, 0), new Vec3(0, 1, 0), new Vec3(0, 0, 1)];
+
+    // Poignées déplacées par ToolPointerHandler, et leur dernière position
+    // connue pour retrouver celle qui a bougé.
+    private handles: Vec3[] = [];
+
+    private lastHandles: Vec3[] = [];
+
+    private boiteReleveId: string | null = null;
+
+    private boiteResultat: ResultatBoite | null = null;
+
+    private yawBefore: Capture<Snapshot> | null = null;
+
+    private boiteVals: { dims?: HTMLElement; yaw?: HTMLElement; yawInput?: HTMLInputElement } = {};
+
+    // Points de la boîte teintés, pour voir ce qui est compté.
+    private highlight: SplatBoxHighlight;
+
+    private highlightEnabled = true;
+
     constructor(global: Global) {
         enregistrerOuverture(OWNER, r => r.type === 'zone' && this.openReleve(r));
         this.global = global;
+        this.highlight = new SplatBoxHighlight(global);
+        for (let i = 0; i <= CENTER_HANDLE; i++) {
+            this.handles.push(new Vec3());
+            this.lastHandles.push(new Vec3());
+        }
+        const boite = () => this.forme === 'boite';
         this.pointerHandler = new ToolPointerHandler(global, {
             owner: OWNER,
-            onCanvasClick: (pos, clientX, clientY) => this.handleClick(pos, clientX, clientY),
-            getDraggablePoints: () => (this.state === 'closed' && !this.pickingRef() ? this.currentPoints : []),
-            getSnapPoints: () => [...this.currentPoints, ...this.refPoints],
-            getAnchor: () => (this.state === 'placing' && this.currentPoints.length ? this.currentPoints[this.currentPoints.length - 1] : null),
-            dragOnSurface: () => true,
-            isTracing: () => this.state === 'placing' || (this.pickingRef() && this.refPoints.length > 0),
-            removeLastPoint: () => this.removeLastPoint(),
-            abandonTracing: () => this.abandonTracing(),
-            closeTracing: () => this.closeZone(),
+            onCanvasClick: (pos, clientX, clientY) => (boite() ? this.handleBoxClick(pos) : this.handleClick(pos, clientX, clientY)),
+            getDraggablePoints: () => (boite() ? (this.boiteState === 'placed' ? this.handles : []) : this.state === 'closed' && !this.pickingRef() ? this.currentPoints : []),
+            getSnapPoints: () => (boite() ? [] : [...this.currentPoints, ...this.refPoints]),
+            getAnchor: () => (!boite() && this.state === 'placing' && this.currentPoints.length ? this.currentPoints[this.currentPoints.length - 1] : null),
+            dragOnSurface: () => !boite(),
+            // Une boîte se pose d'un clic : il n'y a pas de tracé en cours.
+            isTracing: () => !boite() && (this.state === 'placing' || (this.pickingRef() && this.refPoints.length > 0)),
+            removeLastPoint: () => !boite() && this.removeLastPoint(),
+            abandonTracing: () => !boite() && this.abandonTracing(),
+            closeTracing: () => !boite() && this.closeZone(),
             closeLabel: () => this.ctx.say('history.zone-closed'),
             snapshot: () => this.snapshot(),
             restore: s => this.restore(s as Snapshot),
-            clickLabel: () => this.ctx.say(this.pickingRef() ? 'history.ref-point' : this.clickWillClose() ? 'history.zone-closed' : 'history.point-added')
+            clickLabel: () => this.ctx.say(boite() ? 'history.box-placed' : this.pickingRef() ? 'history.ref-point' : this.clickWillClose() ? 'history.zone-closed' : 'history.point-added')
         });
     }
 
@@ -153,7 +230,12 @@ class VolumeTool {
 
     // Un clic pose un point du plan de référence.
     private pickingRef() {
-        return this.state === 'closed' && this.mode === 'points' && this.refPoints.length < 3;
+        return this.forme === 'contour' && this.state === 'closed' && this.mode === 'points' && this.refPoints.length < 3;
+    }
+
+    // La forme montée a de quoi calculer un volume.
+    private pret() {
+        return this.forme === 'boite' ? this.boiteState === 'placed' : this.state === 'closed';
     }
 
     activate() {
@@ -172,18 +254,22 @@ class VolumeTool {
         this.active = true;
         this.offUnit = onLengthUnitChange(() => this.refresh());
 
+        // Ouverte depuis l'onglet d'une zone : le contour, sur cette zone.
+        if (prendreDemandeContour()) this.forme = 'contour';
         this.adoptSharedZone();
 
         this.updateHandler = () => {
-            this.watchPoints();
+            if (this.forme === 'boite') this.syncFromHandles();
+            else this.watchPoints();
             this.render();
         };
         app.on('update', this.updateHandler);
 
-        // La zone de la fois précédente revient, recalculée (le détail
-        // chargé a pu changer).
+        // La boîte ou la zone de la fois précédente revient, recalculée (le
+        // détail chargé a pu changer).
         this.computedKey = '';
-        if (this.state === 'closed') this.scheduleRecompute(0);
+        if (this.forme === 'boite' && this.boiteState === 'placed') this.writeHandles();
+        if (this.pret()) this.scheduleRecompute(0);
         this.refresh();
     }
 
@@ -203,6 +289,7 @@ class VolumeTool {
         this.finestRequest++;
         this.ctx.shell.close(OWNER);
         this.ctx.hint.clear(OWNER);
+        this.highlight.clear();
         this.sync();
         setEditingReleve(OWNER, null);
 
@@ -212,7 +299,28 @@ class VolumeTool {
         }
 
         this.drawCanvas = null;
-        // La zone reste : elle revient à la réouverture.
+        // La boîte et la zone restent : elles reviennent à la réouverture.
+    }
+
+    // ── Forme ──
+
+    private setForme(forme: Forme) {
+        if (forme === this.forme) return;
+        this.sync();
+        this.cancelRecompute();
+        this.finestRequest++;
+        this.pointerHandler.reset();
+        this.forme = forme;
+        if (forme === 'contour') {
+            this.highlight.clear();
+            this.adoptSharedZone();
+        } else if (this.boiteState === 'placed') {
+            this.writeHandles();
+        }
+        this.ctx.shell.keepHeightOnce();
+        this.computedKey = '';
+        if (this.pret()) this.scheduleRecompute(0);
+        this.refresh();
     }
 
     destroy() {
@@ -367,6 +475,11 @@ class VolumeTool {
     // ── Carnet ──
 
     private sync() {
+        this.syncContour();
+        this.syncBoite();
+    }
+
+    private syncContour() {
         const store = this.ctx.releves;
         if (this.releveId && !store.isMine(this.releveId)) {
             this.releveId = null;
@@ -405,10 +518,18 @@ class VolumeTool {
         this.releveId = r.id;
     }
 
-    // Rouvre une cubature du carnet. Une cubature d'avant le lot D (boîte)
-    // revient en contour, au fond de sa boîte.
+    // Rouvre une cubature du carnet, dans sa forme.
     openReleve(r: ReleveZone) {
         this.sync();
+        if (r.boite) {
+            this.openBoite(r);
+            return;
+        }
+        if (this.forme !== 'contour') {
+            this.cancelRecompute();
+            this.highlight.clear();
+            this.forme = 'contour';
+        }
         this.releveId = r.id;
         this.currentPoints = r.points.map(toVec3);
         this.state = 'closed';
@@ -419,9 +540,6 @@ class VolumeTool {
             this.mode = r.reference.mode;
             this.refPoints = (r.reference.points ?? []).slice(0, 3).map(toVec3);
             this.altitude = r.reference.altitude ?? null;
-        } else if (r.boite) {
-            this.mode = 'altitude';
-            this.altitude = r.boite.centre[1] - r.boite.demiTailles[1];
         }
         if (this.mode === 'altitude' && this.altitude === null) this.altitude = this.lowestVertex();
         this.calcul = null;
@@ -449,15 +567,18 @@ class VolumeTool {
 
     private clearFromButton() {
         const ctx = this.ctx;
-        const done = this.pointerHandler.track(ctx.say('history.zone-cleared'), () => this.abandon());
+        const boite = this.forme === 'boite';
+        const done = this.pointerHandler.track(ctx.say(boite ? 'history.box-cleared' : 'history.zone-cleared'), () => (boite ? this.clearBoite() : this.abandon()));
         if (done) ctx.toast.show(ctx.say('volume.cleared'), { label: ctx.say('history.undo'), onClick: () => ctx.undo() });
     }
 
     private deleteKept(id: string) {
         const ctx = this.ctx;
-        const done = this.pointerHandler.track(ctx.say('history.zone-cleared'), () => {
+        const done = this.pointerHandler.track(ctx.say(id === this.boiteReleveId ? 'history.box-cleared' : 'history.zone-cleared'), () => {
             if (id === this.releveId) {
                 this.abandon();
+            } else if (id === this.boiteReleveId) {
+                this.clearBoite();
             } else {
                 ctx.releves.remove(id);
                 this.refresh();
@@ -467,9 +588,9 @@ class VolumeTool {
     }
 
     private copyCurrent() {
-        const r = this.calcul?.resultat;
-        if (!r) return;
-        const text = vol(r.dessus);
+        const v = this.forme === 'boite' ? this.boiteResultat?.volume : this.calcul?.resultat?.dessus;
+        if (v === undefined || v === null) return;
+        const text = vol(v);
         navigator.clipboard?.writeText(text).then(
             () => this.ctx.hint.flash(this.ctx.say('measure.copied', { value: text }), 2500),
             () => this.ctx.hint.flash(this.ctx.say('measure.copy-failed'), 2500)
@@ -480,17 +601,31 @@ class VolumeTool {
 
     private snapshot(): Snapshot {
         this.sync();
+        const c = this.center, h = this.halfExtents;
         return {
+            forme: this.forme,
             state: this.state,
             points: this.currentPoints.map(toArr),
             mode: this.mode,
             refPoints: this.refPoints.map(toArr),
             altitude: this.altitude,
-            id: this.releveId
+            id: this.releveId,
+            boite: { state: this.boiteState, center: [c.x, c.y, c.z], halfExtents: [h.x, h.y, h.z], yaw: this.yaw, id: this.boiteReleveId }
         };
     }
 
     private restore(s: Snapshot) {
+        this.cancelRecompute();
+        this.forme = s.forme;
+        this.boiteState = s.boite.state;
+        this.center.set(...s.boite.center);
+        this.halfExtents.set(...s.boite.halfExtents);
+        this.yaw = s.boite.yaw;
+        this.boiteReleveId = s.boite.id;
+        this.boiteResultat = null;
+        this.updateAxes();
+        if (this.forme === 'boite' && this.boiteState === 'placed') this.writeHandles();
+        else this.highlight.clear();
         this.state = s.state;
         this.currentPoints = s.points.map(versVec3);
         this.mode = s.mode;
@@ -500,13 +635,366 @@ class VolumeTool {
         this.pointerHandler.reset();
         this.calcul = null;
         this.computedKey = '';
-        if (this.state === 'closed') {
-            this.publish();
-            this.scheduleRecompute(0);
-        } else {
-            this.cancelRecompute();
-        }
+        if (this.state === 'closed') this.publish();
+        if (this.pret()) this.scheduleRecompute(0);
         this.refresh();
+    }
+
+    // ── Boîte ──
+
+    // La boîte se pose sur le point cliqué, face à la caméra ; une boîte
+    // déjà posée ne bouge que par ses poignées.
+    private handleBoxClick(pos: Vec3) {
+        if (this.boiteState === 'placed') {
+            this.pointerHandler.selectedIndex = -1;
+            return;
+        }
+        const forward = this.global.camera.forward;
+        this.yaw = Math.hypot(forward.x, forward.z) > 1e-6 ? Math.atan2(-forward.x, -forward.z) : 0;
+        this.halfExtents.set(DEFAULT_SIZE / 2, DEFAULT_SIZE / 2, DEFAULT_SIZE / 2);
+        this.center.set(pos.x, pos.y + DEFAULT_SIZE / 2, pos.z);
+        this.boiteState = 'placed';
+        this.boiteReleveId = null;
+        this.boiteResultat = null;
+        this.updateAxes();
+        this.writeHandles();
+        this.scheduleRecompute(0);
+        this.refresh();
+    }
+
+    private clearBoite() {
+        if (this.boiteReleveId) this.ctx.releves.remove(this.boiteReleveId);
+        this.boiteReleveId = null;
+        this.boiteState = 'idle';
+        this.boiteResultat = null;
+        if (this.forme === 'boite') this.cancelRecompute();
+        this.highlight.clear();
+        this.pointerHandler.reset();
+        this.refresh();
+    }
+
+    // Garde la boîte au carnet et en prépare une autre.
+    private startNewBox() {
+        this.pointerHandler.track(this.ctx.say('history.box-new'), () => {
+            this.sync();
+            this.boiteReleveId = null;
+            this.boiteState = 'idle';
+            this.boiteResultat = null;
+            this.cancelRecompute();
+            this.highlight.clear();
+            this.pointerHandler.reset();
+            this.refresh();
+        });
+    }
+
+    // La boîte posée est un relevé du carnet ; il suit chaque réglage. Le
+    // volume n'est écrit qu'une fois calculé pour la boîte telle qu'elle est.
+    private syncBoite() {
+        const store = this.ctx.releves;
+        if (this.boiteReleveId && !store.isMine(this.boiteReleveId)) {
+            this.boiteReleveId = null;
+            this.boiteState = 'idle';
+            this.boiteResultat = null;
+            this.highlight.clear();
+            return;
+        }
+        if (this.boiteState !== 'placed') return;
+        const c = this.center, h = this.halfExtents;
+        const sol = this.corners().filter((_, i) => !(i & 2));
+        // Ordre du contour : (-x,-z), (+x,-z), (+x,+z), (-x,+z).
+        const contour = [sol[0], sol[1], sol[3], sol[2]].map(toArr);
+        const old = store.get(this.boiteReleveId);
+        const res = this.boiteResultat;
+        const enCours = this.computing && this.forme === 'boite';
+        const r = store.upsert({
+            id: this.boiteReleveId ?? undefined,
+            type: 'zone',
+            lecture: 'cubature',
+            points: contour,
+            ouvertures: [],
+            boite: { centre: [c.x, c.y, c.z], demiTailles: [h.x, h.y, h.z], cap: this.yaw },
+            resultats: !enCours && res ? { volume: res.volume, couverture: res.couverture, hauteurMax: res.hauteurMax } : (old?.type === 'zone' ? old.resultats : {}),
+            vue: old?.vue ?? vueCourante(this.global, [c.x, c.y, c.z])
+        });
+        this.boiteReleveId = r.id;
+    }
+
+    // Rouvre une cubature en boîte du carnet pour la corriger.
+    private openBoite(r: ReleveZone) {
+        if (!r.boite) return;
+        this.cancelRecompute();
+        this.forme = 'boite';
+        this.boiteReleveId = r.id;
+        this.boiteState = 'placed';
+        this.center.set(...r.boite.centre);
+        this.halfExtents.set(...r.boite.demiTailles);
+        this.yaw = r.boite.cap;
+        this.boiteResultat = null;
+        this.pointerHandler.reset();
+        this.updateAxes();
+        this.writeHandles();
+        this.scheduleRecompute(0);
+        this.refresh();
+    }
+
+    private updateAxes() {
+        const c = Math.cos(this.yaw);
+        const s = Math.sin(this.yaw);
+        this.axes[0].set(c, 0, -s);
+        this.axes[1].set(0, 1, 0);
+        this.axes[2].set(s, 0, c);
+    }
+
+    private halfExtent(axis: number): number {
+        return axis === 0 ? this.halfExtents.x : axis === 1 ? this.halfExtents.y : this.halfExtents.z;
+    }
+
+    private setHalfExtent(axis: number, value: number) {
+        if (axis === 0) this.halfExtents.x = value;
+        else if (axis === 1) this.halfExtents.y = value;
+        else this.halfExtents.z = value;
+    }
+
+    // À chaque changement de la boîte : replace les poignées et fait suivre
+    // la surbrillance.
+    private writeHandles() {
+        FACE_HANDLES.forEach(({ axis, sign }, i) => {
+            this.handles[i].copy(this.axes[axis]).mulScalar(sign * this.halfExtent(axis)).add(this.center);
+        });
+        this.handles[CENTER_HANDLE].copy(this.center);
+        for (let i = 0; i < this.handles.length; i++) this.lastHandles[i].copy(this.handles[i]);
+        this.updateHighlight();
+    }
+
+    private updateHighlight() {
+        if (this.active && this.forme === 'boite' && this.boiteState === 'placed' && this.highlightEnabled) {
+            this.highlight.set(this.center, this.axes[0], this.axes[2], this.halfExtents);
+        } else {
+            this.highlight.clear();
+        }
+    }
+
+    // ToolPointerHandler déplace librement la poignée attrapée ; on traduit
+    // ce déplacement en translation (centre) ou en redimensionnement (face,
+    // la face opposée restant fixe), puis on replace toutes les poignées.
+    private syncFromHandles() {
+        if (this.boiteState !== 'placed') return;
+        const moved = this.handles.findIndex((h, i) => !h.equals(this.lastHandles[i]));
+        if (moved < 0) return;
+        const delta = new Vec3().sub2(this.handles[moved], this.lastHandles[moved]);
+        if (moved === CENTER_HANDLE) {
+            this.center.add(delta);
+        } else {
+            const { axis, sign } = FACE_HANDLES[moved];
+            const dir = this.axes[axis];
+            const half = this.halfExtent(axis);
+            // Position des deux faces le long de l'axe, relative au centre.
+            const opposite = -sign * half;
+            let face = sign * half + delta.dot(dir);
+            if (sign * (face - opposite) < 2 * MIN_HALF_EXTENT) face = opposite + sign * 2 * MIN_HALF_EXTENT;
+            this.setHalfExtent(axis, Math.abs(face - opposite) / 2);
+            this.center.add(new Vec3().copy(dir).mulScalar((face + opposite) / 2));
+        }
+        this.writeHandles();
+        this.scheduleRecompute(RECOMPUTE_DELAY);
+    }
+
+    private corners(): Vec3[] {
+        const [ax, ay, az] = this.axes;
+        const { x: hx, y: hy, z: hz } = this.halfExtents;
+        const out: Vec3[] = [];
+        // Indice binaire : bit 0 → X, bit 1 → Y, bit 2 → Z.
+        for (let i = 0; i < 8; i++) {
+            const p = this.center.clone();
+            p.add(new Vec3().copy(ax).mulScalar(i & 1 ? hx : -hx));
+            p.add(new Vec3().copy(ay).mulScalar(i & 2 ? hy : -hy));
+            p.add(new Vec3().copy(az).mulScalar(i & 4 ? hz : -hz));
+            out.push(p);
+        }
+        return out;
+    }
+
+    private yawDegrees() {
+        let deg = Math.round(this.yaw * 180 / Math.PI);
+        if (deg > 180) deg -= 360;
+        if (deg < -180) deg += 360;
+        return deg;
+    }
+
+    private fillBoitePanel(body: HTMLElement) {
+        const ctx = this.ctx;
+        this.boiteVals = {};
+        if (this.boiteState === 'idle') {
+            ctx.shell.setSummary(OWNER, '');
+            addNote(body, ctx.say('volume.box-empty'));
+            addUnitField(body);
+            ctx.shell.setActions(OWNER, []);
+            return;
+        }
+
+        const res = this.boiteResultat;
+        ctx.shell.setSummary(OWNER, this.computing && !res ? ctx.say('volume.computing') : res ? vol(res.volume) : '');
+        const detail = el('div', 'shell-detail');
+        body.appendChild(detail);
+        this.boiteVals.dims = addRow(detail, ctx.say('volume.box-dims'), '');
+        if (res) {
+            addRow(detail, ctx.say('volume.max-height'), len(res.hauteurMax));
+            addRow(detail, ctx.say('volume.coverage'), `${num(res.couverture * 100, 0)} %`, ctx.say('volume.coverage-title'));
+            this.addReliability(detail);
+            if (res.points < LOW_DENSITY_POINTS) addNote(detail, ctx.say('volume.low-density'), true);
+        }
+
+        // Orientation de la boîte autour de la verticale ; un geste du
+        // curseur est un pas d'historique.
+        const yawRow = el('label', 'shell-field');
+        const yawInput = el('input');
+        yawInput.type = 'range';
+        yawInput.min = '-180';
+        yawInput.max = '180';
+        yawInput.step = '1';
+        yawInput.dataset.field = 'rotation';
+        yawInput.value = String(this.yawDegrees());
+        const yawValue = el('span', 'shell-field-value');
+        const begin = () => {
+            this.yawBefore ??= ctx.capture(() => this.snapshot());
+        };
+        yawInput.addEventListener('pointerdown', begin);
+        yawInput.addEventListener('keydown', begin);
+        yawInput.addEventListener('input', () => {
+            begin();
+            this.yaw = Number(yawInput.value) * Math.PI / 180;
+            this.updateAxes();
+            this.writeHandles();
+            this.scheduleRecompute(RECOMPUTE_DELAY);
+            this.global.app.renderNextFrame = true;
+        });
+        yawInput.addEventListener('change', () => {
+            const before = this.yawBefore;
+            this.yawBefore = null;
+            if (!before) return;
+            const after = ctx.capture(() => this.snapshot());
+            if (JSON.stringify(before) !== JSON.stringify(after)) {
+                const restore = (s: Snapshot) => this.restore(s);
+                ctx.history.push({
+                    label: ctx.say('history.box-rotated'),
+                    owner: OWNER,
+                    undo: () => ctx.reinstate(restore, before),
+                    redo: () => ctx.reinstate(restore, after)
+                });
+            }
+            this.refresh();
+        });
+        yawRow.append(el('span', undefined, ctx.say('volume.rotation')), yawInput, yawValue);
+        body.appendChild(yawRow);
+        this.boiteVals.yaw = yawValue;
+        this.boiteVals.yawInput = yawInput;
+
+        const highlightRow = el('label', 'shell-check');
+        const highlightInput = el('input');
+        highlightInput.type = 'checkbox';
+        highlightInput.checked = this.highlightEnabled;
+        highlightInput.addEventListener('change', () => {
+            this.highlightEnabled = highlightInput.checked;
+            this.updateHighlight();
+        });
+        highlightRow.append(highlightInput, el('span', undefined, ctx.say('volume.highlight')));
+        body.appendChild(highlightRow);
+
+        addNote(body, ctx.say('volume.box-note'));
+        addUnitField(body);
+        this.updateBoiteValues();
+
+        ctx.shell.setActions(OWNER, [
+            { label: ctx.say('measure.copy'), onClick: () => this.copyCurrent(), disabled: !res },
+            { label: ctx.say('volume.new-box'), onClick: () => this.startNewBox() },
+            { label: ctx.say('shell.clear'), onClick: () => this.clearFromButton() }
+        ]);
+    }
+
+    // Les chiffres qui suivent la boîte pendant un glisser.
+    private updateBoiteValues() {
+        if (!this.active || this.forme !== 'boite' || this.boiteState !== 'placed') return;
+        const ctx = this.ctx;
+        const { x: hx, y: hy, z: hz } = this.halfExtents;
+        const v = this.boiteVals;
+        if (this.computing) ctx.shell.setSummary(OWNER, ctx.say('volume.computing'));
+        if (v.dims) v.dims.textContent = `${len(2 * hx)} × ${len(2 * hz)} × ${len(2 * hy)}`;
+        const deg = this.yawDegrees();
+        if (v.yaw) v.yaw.textContent = `${num(deg, 0)}°`;
+        if (v.yawInput && document.activeElement !== v.yawInput) v.yawInput.value = String(deg);
+    }
+
+    private drawBox(ctx: CanvasRenderingContext2D) {
+        const camera = this.global.camera;
+        const corners = this.corners();
+        const screen = corners.map(p => worldToScreen(camera, p));
+
+        // Fond de la boîte (le sol du calcul) légèrement teinté.
+        const base = [0, 1, 5, 4].map(i => screen[i]);
+        if (base.every(p => !p.behind)) {
+            ctx.beginPath();
+            ctx.moveTo(base[0].x, base[0].y);
+            for (let i = 1; i < base.length; i++) ctx.lineTo(base[i].x, base[i].y);
+            ctx.closePath();
+            ctx.fillStyle = accentRgba(0.15);
+            ctx.fill();
+        }
+
+        // Arêtes : paires de coins qui ne diffèrent que d'un bit.
+        ctx.strokeStyle = ACCENT_COLOR;
+        ctx.lineWidth = 2;
+        for (let a = 0; a < 8; a++) {
+            for (const bit of [1, 2, 4]) {
+                const b = a | bit;
+                if (b === a || screen[a].behind || screen[b].behind) continue;
+                ctx.beginPath();
+                ctx.moveTo(screen[a].x, screen[a].y);
+                ctx.lineTo(screen[b].x, screen[b].y);
+                ctx.stroke();
+            }
+        }
+
+        // Cotes : longueur (X), largeur (Z) sur le fond, hauteur (Y).
+        for (const [a, b] of [[0, 1], [0, 4], [0, 2]]) {
+            if (!screen[a].behind && !screen[b].behind) drawEdgeLabel(ctx, corners[a], corners[b], screen[a], screen[b]);
+        }
+
+        // Poignées : faces en carré, centre en rond ; plus grandes au doigt.
+        const selected = this.pointerHandler.selectedIndex;
+        const big = this.ctx.isTouch() ? 3 : 0;
+        for (let i = 0; i < this.handles.length; i++) {
+            const sp = worldToScreen(camera, this.handles[i]);
+            if (sp.behind) continue;
+            const isSelected = i === selected;
+            const r = (isSelected ? 8 : 6) + big;
+            ctx.beginPath();
+            if (i === CENTER_HANDLE) ctx.arc(sp.x, sp.y, r, 0, Math.PI * 2);
+            else ctx.rect(sp.x - r, sp.y - r, r * 2, r * 2);
+            ctx.fillStyle = isSelected ? '#FFFFFF' : ACCENT_COLOR;
+            ctx.fill();
+            ctx.strokeStyle = isSelected ? ACCENT_COLOR : '#FFFFFF';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+        }
+        if (selected >= 0 && selected < this.handles.length) this.pointerHandler.renderGizmo(ctx, camera, this.handles[selected]);
+
+        // Volume au-dessus de la boîte.
+        const top = worldToScreen(camera, new Vec3().copy(this.axes[1]).mulScalar(this.halfExtents.y).add(this.center));
+        if (!top.behind) {
+            const text = this.computing ? '…' : this.boiteResultat ? vol(this.boiteResultat.volume) : '?';
+            ctx.font = 'bold 14px Arial';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            const metrics = ctx.measureText(text);
+            const pw = 8, ph = 4;
+            const y = top.y - 24;
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
+            ctx.beginPath();
+            ctx.roundRect(top.x - metrics.width / 2 - pw, y - 8 - ph, metrics.width + pw * 2, 16 + ph * 2, 4);
+            ctx.fill();
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillText(text, top.x, y);
+        }
     }
 
     // ── Calcul ──
@@ -518,20 +1006,27 @@ class VolumeTool {
 
     // Un sommet glissé relance le calcul, une fois le glisser fini.
     private watchPoints() {
-        if (this.state !== 'closed' || this.pointerHandler.isDragging || this.computing) return;
+        if (this.forme !== 'contour' || this.state !== 'closed' || this.pointerHandler.isDragging || this.computing) return;
         if (this.key() === this.computedKey) return;
         this.scheduleRecompute(RECOMPUTE_DELAY);
     }
 
     private scheduleRecompute(delay: number) {
         this.cancelRecompute();
-        if (this.state !== 'closed') return;
+        if (!this.pret()) return;
         this.computing = true;
-        this.updatePanel();
+        // Pendant le glisser d'une face, seuls les chiffres de la boîte
+        // bougent : le panneau n'est pas reconstruit à chaque image.
+        if (this.forme === 'boite') this.updateBoiteValues();
+        else this.updatePanel();
         this.recomputeTimer = setTimeout(() => {
             this.recomputeTimer = null;
-            this.computedKey = this.key();
-            this.calcul = this.compute();
+            if (this.forme === 'boite') {
+                this.boiteResultat = this.computeBoite();
+            } else {
+                this.computedKey = this.key();
+                this.calcul = this.compute();
+            }
             this.computing = false;
             this.sync();
             this.refresh();
@@ -584,7 +1079,7 @@ class VolumeTool {
         }
         this.fiabilite = { etat: 'chargement' };
         const request = this.finestRequest;
-        const cancelled = () => request !== this.finestRequest || this.state !== 'closed';
+        const cancelled = () => request !== this.finestRequest || !this.pret();
         loadFinestCenters(this.global, box, usage.min, cancelled)
         .catch((): FinestResult => ({ status: 'failed' }))
         .then((result) => {
@@ -631,11 +1126,28 @@ class VolumeTool {
         return { resultat: cubature(positions, contour, plan, up), sol, plan };
     }
 
+    // La boîte, lue sur le même détail que le contour (le plus fin chargé).
+    private computeBoite(): ResultatBoite | null {
+        const box = new BoundingBox();
+        const min = new Vec3(Infinity, Infinity, Infinity), max = new Vec3(-Infinity, -Infinity, -Infinity);
+        for (const p of this.corners()) {
+            min.min(p);
+            max.max(p);
+        }
+        box.setMinMax(min.subScalar(MARGE_BOITE), max.addScalar(MARGE_BOITE));
+        const info = this.centers(box);
+        if (!info) return null;
+        const lo = box.getMin(), hi = box.getMax();
+        const positions = centersToWorld(info.centers, info.worldMatrix, { min: [lo.x, lo.y, lo.z], max: [hi.x, hi.y, hi.z] });
+        const c = this.center, h = this.halfExtents;
+        return cubatureBoite(positions, { centre: [c.x, c.y, c.z], demi: [h.x, h.y, h.z], cap: this.yaw });
+    }
+
     // ── Consigne et panneau ──
 
     private refresh() {
         this.global.app.renderNextFrame = true;
-        if (this.releveId && !this.ctx.releves.isMine(this.releveId)) this.sync();
+        if ((this.releveId && !this.ctx.releves.isMine(this.releveId)) || (this.boiteReleveId && !this.ctx.releves.isMine(this.boiteReleveId))) this.sync();
         if (!this.active) return;
         this.updateHint();
         this.updatePanel();
@@ -643,6 +1155,11 @@ class VolumeTool {
 
     private updateHint() {
         const ctx = this.ctx;
+        if (this.forme === 'boite') {
+            if (this.boiteState === 'idle') ctx.hint.set(OWNER, { step: 1, of: 2, text: ctx.say('volume.hint.place') });
+            else ctx.hint.set(OWNER, { step: 2, of: 2, text: ctx.say('volume.hint.adjust'), keys: [{ key: 'Ctrl Z', label: ctx.say('keys.undo') }] });
+            return;
+        }
         const keys = [
             { key: ctx.say('keys.right-click'), label: ctx.say('keys.remove-point') },
             { key: ctx.say('keys.esc'), label: ctx.say('keys.abandon') }
@@ -668,10 +1185,30 @@ class VolumeTool {
     private updatePanel() {
         if (!this.active) return;
         const ctx = this.ctx;
+        // Le curseur de rotation est tenu : le reconstruire le lâcherait.
+        if (this.forme === 'boite' && this.yawBefore) {
+            this.updateBoiteValues();
+            return;
+        }
         const body = ctx.shell.open(OWNER, ctx.say('volume.title'));
-        ongletsZone(ctx, OWNER);
+        if (this.forme === 'contour') ongletsZone(ctx, OWNER);
+        else ctx.shell.setTabs(OWNER, []);
         const scrollTop = body.scrollTop;
         body.textContent = '';
+
+        const formes = createSegmented<Forme>([
+            { value: 'boite', label: ctx.say('volume.forme.boite'), title: ctx.say('volume.forme.boite-title') },
+            { value: 'contour', label: ctx.say('volume.forme.contour'), title: ctx.say('volume.forme.contour-title') }
+        ], this.forme, f => this.setForme(f));
+        formes.classList.add('volume-forme');
+        body.appendChild(formes);
+
+        if (this.forme === 'boite') {
+            this.fillBoitePanel(body);
+            this.addKept(body);
+            body.scrollTop = scrollTop;
+            return;
+        }
 
         const res = this.calcul?.resultat ?? null;
         if (this.state !== 'closed') {
@@ -706,28 +1243,34 @@ class VolumeTool {
         }
 
         addUnitField(body);
-
-        const kept = ctx.releves.mine().filter((r): r is ReleveZone => r.type === 'zone' && r.lecture === 'cubature');
-        if (kept.length) {
-            addSectionTitle(body, ctx.say('volume.kept', { n: kept.length }));
-            addList(body, [...kept].reverse().map(r => ({
-                name: r.nom ? `${r.ref} · ${r.nom}` : r.ref,
-                value: valeurTexte(r),
-                selected: r.id === this.releveId,
-                onSelect: r.id === this.releveId ? undefined : () => {
-                    allerAuReleve(this.global, r);
-                    ctx.releves.select(r.id);
-                    this.openReleve(r);
-                },
-                onDelete: () => this.deleteKept(r.id)
-            })));
-        }
+        this.addKept(body);
 
         ctx.shell.setActions(OWNER, [
             { label: ctx.say('measure.copy'), onClick: () => this.copyCurrent(), disabled: !res },
             { label: ctx.say('shell.clear'), onClick: () => this.clearFromButton(), disabled: this.state === 'idle' }
         ]);
         body.scrollTop = scrollTop;
+    }
+
+    // Les cubatures gardées, boîtes et contours ensemble ; chacune se rouvre
+    // dans sa forme.
+    private addKept(body: HTMLElement) {
+        const ctx = this.ctx;
+        const kept = ctx.releves.mine().filter((r): r is ReleveZone => r.type === 'zone' && r.lecture === 'cubature');
+        if (!kept.length) return;
+        const courant = this.forme === 'boite' ? this.boiteReleveId : this.releveId;
+        addSectionTitle(body, ctx.say('volume.kept', { n: kept.length }));
+        addList(body, [...kept].reverse().map(r => ({
+            name: r.nom ? `${r.ref} · ${r.nom}` : r.ref,
+            value: valeurTexte(r),
+            selected: r.id === courant,
+            onSelect: r.id === courant ? undefined : () => {
+                allerAuReleve(this.global, r);
+                ctx.releves.select(r.id);
+                this.openReleve(r);
+            },
+            onDelete: () => this.deleteKept(r.id)
+        })));
     }
 
     private missingPlanReason() {
@@ -798,6 +1341,11 @@ class VolumeTool {
     private render() {
         if (!this.drawCanvas) return;
         const ctx2d = preparerCanevas(this.drawCanvas);
+        if (this.forme === 'boite') {
+            setEditingReleve(OWNER, this.boiteReleveId);
+            if (this.boiteState === 'placed') this.drawBox(ctx2d);
+            return;
+        }
         setEditingReleve(OWNER, this.releveId);
         if (!this.currentPoints.length) return;
 

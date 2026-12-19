@@ -3,6 +3,7 @@ import type { Entity } from 'playcanvas';
 
 import type { ToolContext, ToolMode } from './context';
 import type { ToolPointerHandler } from '../tool-pointer-handler';
+import { demanderContour } from './zone-partagee';
 import { worldToScreen, drawEdgeLabel, ACCENT_COLOR, accentRgba } from '../tool-utils';
 
 // ARTLIGHT (outils v2, lot D) : ce que Surface, Planéité et Cubature ont en
@@ -25,6 +26,7 @@ const ongletsZone = (ctx: ToolContext, owner: ToolMode) => {
         active: t.mode === owner,
         onClick: () => {
             ctx.shell.keepHeightOnce();
+            if (t.mode === 'volumeMeasureMode') demanderContour();
             ctx.openTool(t.mode);
         }
     })));

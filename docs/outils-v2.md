@@ -587,7 +587,32 @@ Traite C8, C9, C10, C11. Maquettes 4, 5, 6.
   comme la planéité et la coupe), puis dit « Fiable : tout le détail est chargé ici »,
   ou « Estimation : détail partiel » avec la raison. Plus de « couverture » ni de
   « splats analysés ».
-- La boîte à poignées actuelle disparaît.
+- ~~La boîte à poignées actuelle disparaît.~~ Revu le 19/12/2026, voir §5.2 bis.
+
+### 5.2 bis Boîte par défaut, Contour au choix (décision du 19/12/2026)
+
+À l'essai, le contour seul ne se comprenait pas sans explication (« c'était plus simple
+avec le cube avant »). Choix de Maxime (carte du 19/12/2026) : la Cubature s'ouvre en
+**Boîte**, le **Contour** reste en second choix pour les formes libres.
+
+- Un sélecteur « Boîte | Contour » en tête du panneau. Ouverte depuis la barre, la
+  Cubature est en Boîte ; ouverte par l'onglet « Cubature » d'une zone (Surface,
+  Planéité), elle est en Contour et reprend la zone (`demanderContour`, zone-partagee.ts).
+- Boîte (`volume-tool.ts`, calcul pur `tools/boite-math.ts`) : un clic pose une boîte
+  d'un mètre, son fond sur le point visé, face à la caméra ; les carrés tirent une face
+  (l'opposée reste en place), le rond déplace la boîte, un curseur la tourne autour de la
+  verticale ; « Nouvelle boîte » garde la précédente au carnet. Le volume est celui de la
+  matière dans la boîte, au-dessus de son fond, compté plein : grille dans le repère de la
+  boîte (8 points par case visés), hauteur de chaque case = **médiane** des points de la
+  colonne (le 90e centile de l'ancienne boîte comptait 10 à 15 % de trop sur un bloc :
+  cases de bord pleines), trous entourés comblés. Couverture, hauteur maximale,
+  fiabilité du détail chargé, points comptés surlignés.
+- Un relevé de Boîte garde sa boîte (`boite` : centre, demi-tailles, cap) et se rouvre
+  en Boîte ; le carnet le montre comme une zone (contour au sol de la boîte).
+- Le texte du Contour dit enfin ce qu'il fait : « comme une ficelle autour d'un tas ou
+  d'un trou », les points se posent au sol, au pied, jamais sur le tas.
+- Bancs : `tests/boite.test.mjs` (bloc droit et tourné, plafond hors boîte, gros bloc,
+  table, boîte vide) ; recette `RECETTE=boite` (10 vérifications).
 
 ### 5.3 Coupe : le profil d'abord (R12)
 
@@ -743,7 +768,7 @@ Dépôt `artlight`. Un ticket à part, après les lots du visualisateur. Le visu
   plus récent.
 - Recette : `RECETTE=lotf` (8 vérifications) : la page hôte et l'API du compte sont
   simulées par Playwright, aucune app du monorepo n'est lancée. Recette complète (défaut
-  `socle,visee,carnet,zone,coupe,lotf`) : 116 sur 116 le 19/12/2026 (après les correctifs de la barre et de la Coupe rouverte).
+  `socle,visee,carnet,zone,coupe,lotf`, la Boîte jouée avec `zone`) : 116 sur 116 le 19/12/2026 (après les correctifs de la barre et de la Coupe rouverte), puis 126 sur 126 après la Boîte (§5.2 bis).
 
 Recette du lot B : `RECETTE=visee node scripts/recette-outils.mjs <dossier>`
 (14 vérifications), ou une partie à la fois (`dehors`, `aplomb`, `sejour`, `telephone`,

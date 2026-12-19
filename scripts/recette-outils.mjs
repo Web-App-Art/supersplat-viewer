@@ -909,6 +909,9 @@ const zones = async (browser) => {
     for (const vue of ['tas-1.json', 'tas-2.json', 'tas-3.json']) {
         const t = await open(browser, { width: vw, height: vh, touch: false, view: vue });
         await setTool(t.page, false, 'volumeMeasure', true);
+        // la Cubature s'ouvre en Boîte : le tas se mesure au Contour
+        await t.page.click('#toolShell .volume-forme button:nth-child(2)');
+        await t.page.waitForTimeout(400);
         const pts = Array.from({ length: 10 }, (_, k) => {
             const a = k / 10 * 2 * Math.PI;
             const u = 7.2 + 2.2 * Math.cos(a), w = 6.0 + 2.2 * Math.sin(a);
@@ -940,6 +943,81 @@ const zones = async (browser) => {
     const ok = tas.every(x => x !== null);
     const ecart = ok ? (Math.max(...tas) - Math.min(...tas)) / 3.78 : 1;
     check('zone : trois vues du tas à 2 % l\'une de l\'autre', ok && ecart <= 0.02, tas.map(fmt).join(' · '));
+};
+
+// Cubature en Boîte (décision du 19/12/2026, §5.2 bis) : la Cubature s'ouvre
+// en Boîte, un clic pose une boîte d'un mètre, ses faces se tirent, et le
+// volume est celui de la matière dans la boîte au-dessus de son fond.
+const dimsBoite = async (page) => {
+    const t = (await shellRow(page, 'Dimensions')).replace(/\u202f|\u00a0/g, ' ');
+    const m = [...t.matchAll(/(\d+),(\d+) m/g)].map(x => Number(`${x[1]}.${x[2]}`));
+    return m.length === 3 ? m : null;
+};
+const boite = async (browser) => {
+    const vw = 1440, vh = 900;
+    const { ctx, page, errors } = await open(browser, { width: vw, height: vh, touch: false, view: 'terrasse.json' });
+    await setTool(page, false, 'volumeMeasure', true);
+    const formes = await page.evaluate(() => [...document.querySelectorAll('#toolShell .volume-forme button')].map(b => `${b.innerText}:${b.getAttribute('aria-pressed')}`));
+    check('boîte : la Cubature s\'ouvre en Boîte, Contour au choix', formes.join() === 'Boîte:true,Contour:false', formes.join());
+    const consigne = await text(page, '#toolHint');
+    check('boîte : la consigne dit de cliquer le sol', /boîte s'y pose/.test(consigne), oneLine(consigne));
+
+    // Sur la terrasse, loin de la trappe : rien au-dessus du fond.
+    const P = [-5, 0.15, 5.5];
+    await click(page, project(P, vw, vh).map(Math.round));
+    const v0 = readUnit(await waitSummary(page, /m³/, 30000), 'm³');
+    const d0 = await dimsBoite(page);
+    check('boîte : un clic pose une boîte de 1 × 1 × 1 m', d0 && d0.every(x => Math.abs(x - 1) < 0.005), d0?.join(' × ') ?? '—');
+    check('boîte : posée sur une surface plate, elle lit ≈ 0 m³', v0 !== null && v0 < 0.05, fmt(v0));
+    await shot(page, 'boite-01-posee');
+
+    // Le fond (poignée -y) tiré vers le bas : la boîte prend l'épaisseur
+    // de la terrasse sous son dessus, soit 1 × 1 × (h − 1).
+    const fond = project(P, vw, vh).map(Math.round);
+    await page.mouse.move(fond[0], fond[1]);
+    await page.mouse.down();
+    await page.mouse.move(fond[0], fond[1] + 15, { steps: 4 });
+    await page.mouse.move(fond[0], fond[1] + 30, { steps: 4 });
+    await page.mouse.up();
+    await page.waitForTimeout(400);
+    const v1 = readUnit(await waitSummary(page, /m³/, 30000), 'm³');
+    await page.waitForTimeout(1500);
+    const v1b = readUnit(await summary(page), 'm³');
+    const d1 = await dimsBoite(page);
+    const attendu = d1 ? d1[0] * d1[1] * (d1[2] - 1) : null;
+    check('boîte : fond tiré, le volume suit l\'épaisseur ajoutée', d1 && d1[2] > 1.05 && v1b !== null && Math.abs(v1b - attendu) <= 0.03 + 0.1 * attendu, `${d1?.join(' × ') ?? '—'} · ${fmt(v1)} puis ${fmt(v1b)} pour ${fmt(attendu)}`);
+    await shot(page, 'boite-02-fond-tire');
+
+    // Annuler rend la boîte d'un mètre.
+    await page.keyboard.press('Control+z');
+    await page.waitForTimeout(800);
+    const d2 = await dimsBoite(page);
+    check('boîte : annuler rend la boîte d\'un mètre', d2 && Math.abs(d2[2] - 1) < 0.005, d2?.join(' × ') ?? '—');
+
+    // Orientation : le curseur tourne la boîte sans changer ses dimensions.
+    await page.evaluate(() => {
+        const r = document.querySelector('#toolShell input[data-field="rotation"]');
+        r.value = '30';
+        r.dispatchEvent(new Event('input', { bubbles: true }));
+        r.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await page.waitForTimeout(1500);
+    const rot = await text(page, '#toolShell');
+    check('boîte : l\'orientation suit le curseur', /30\s*°/.test(rot) && /m³/.test(await summary(page)), oneLine(rot).slice(0, 160));
+
+    // Contour : le tracé et ses onglets.
+    await page.click('#toolShell .volume-forme button:nth-child(2)');
+    await page.waitForTimeout(600);
+    const c = await text(page, '#toolShell');
+    const tabs = await page.evaluate(() => [...document.querySelectorAll('#toolShell .tool-shell-tabs button')].map(b => b.innerText));
+    check('boîte : « Contour » ouvre le tracé, avec ses onglets', /ficelle/i.test(`${c} ${await text(page, '#toolHint')}`) && tabs.join() === 'Surface,Planéité,Cubature', `${tabs.join()} · ${oneLine(c).slice(0, 120)}`);
+    await page.click('#toolShell .volume-forme button:nth-child(1)');
+    await page.waitForTimeout(600);
+    const d3 = await dimsBoite(page);
+    check('boîte : revenir à « Boîte » retrouve la boîte posée', d3 !== null && Math.abs(d3[2] - 1) < 0.005, d3?.join(' × ') ?? '—');
+    await shot(page, 'boite-03-tournee');
+    check('boîte : aucune erreur de page', errors.length === 0, errors.join(' | '));
+    await ctx.close();
 };
 
 // Lot D, Coupe « profil d'abord » (R12) : le profil prend la largeur, les
@@ -1227,6 +1305,7 @@ try {
     if (veut('visee', 'angles')) await viseeAngles(browser);
     if (veut('carnet')) await carnet(browser);
     if (veut('zone')) await zones(browser);
+    if (veut('zone', 'boite')) await boite(browser);
     if (veut('coupe')) await coupe(browser);
     if (veut('lotf')) await lotF(browser);
 } finally {

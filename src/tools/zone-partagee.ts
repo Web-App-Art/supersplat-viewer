@@ -47,5 +47,20 @@ const oublierZone = (lien: LienZone | null) => {
     if (lien && courante?.id === lien.id) courante = null;
 };
 
-export { publierZone, zoneAReprendre, oublierZone };
+// La Cubature a deux formes, la boîte (par défaut) et le contour : ouverte
+// depuis l'onglet d'une zone, elle doit lire cette zone, donc s'ouvrir en
+// contour. L'onglet le demande, la Cubature le prend à son ouverture.
+let contourDemande = false;
+
+const demanderContour = () => {
+    contourDemande = true;
+};
+
+const prendreDemandeContour = () => {
+    const d = contourDemande;
+    contourDemande = false;
+    return d;
+};
+
+export { publierZone, zoneAReprendre, oublierZone, demanderContour, prendreDemandeContour };
 export type { LienZone, ZoneCommune };
