@@ -18,6 +18,10 @@ class Tooltip {
         this.register = (target: HTMLElement, textString: string, direction: Direction = 'bottom') => {
 
             const activate = () => {
+                // ARTLIGHT (outils v2) : pas d'infobulle sur un bouton dont le
+                // libellé est déjà affiché (barre d'outils au-delà de 1 100 px).
+                const label = target.querySelector<HTMLElement>('.dockLabel');
+                if (label && label.offsetParent !== null) return;
                 const rect = target.getBoundingClientRect();
                 const midx = Math.floor((rect.left + rect.right) * 0.5);
                 const midy = Math.floor((rect.top + rect.bottom) * 0.5);

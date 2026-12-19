@@ -2,6 +2,7 @@ import { BoundingBox, Mat4, Vec3, Vec4 } from 'playcanvas';
 import type { Entity, GSplatComponent } from 'playcanvas';
 
 import { findShownGsplat } from './interior'; // ARTLIGHT (TKT-272)
+import { len } from './tools/unit-setting';
 import type { Global, State } from './types';
 
 // ARTLIGHT: vrai dès qu'un de nos outils (mesure, surface, planéité, cubature,
@@ -331,12 +332,11 @@ export function findPointNear(
     return -1;
 }
 
+// ARTLIGHT (outils v2, lot A) : longueur dans l'unité choisie (mètres au
+// centimètre par défaut) et avec les séparateurs de la langue, sur la vue 3D
+// comme dans les panneaux. Plus de bascule automatique en centimètres.
 export function formatDistance(dist: number): string {
-    // 0.9995 et non 1 : une longueur de 0.99999 m s'affiche « 1.00 m » et non « 100.0 cm ».
-    if (dist >= 0.9995) {
-        return `${dist.toFixed(2)} m`;
-    }
-    return `${(dist * 100).toFixed(1)} cm`;
+    return len(dist);
 }
 
 export function drawEdgeLabel(

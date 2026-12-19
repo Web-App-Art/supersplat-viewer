@@ -1,3 +1,8 @@
+// ARTLIGHT : les fonctions de ce fichier sont décrites en prose ; la règle
+// JSDoc des paramètres, ajoutée en amont, est levée ici plutôt que de
+// recopier les noms des paramètres.
+/* eslint-disable jsdoc/require-param, jsdoc/require-returns */
+
 import { Vec3 } from 'playcanvas';
 import type { Entity } from 'playcanvas';
 

@@ -18,13 +18,15 @@
 //
 // TKT-231 : si H est ellipsoïdale, une 2e bascule affiche l'altitude NGF.
 
-import type { Vec3 } from 'playcanvas';
+import { Vec3 } from 'playcanvas';
 
 import { coordsForClipboard, formatCoordsInline } from './coordinates';
 import type { HeightChoice, Projection, Triple } from './coordinates';
 import { localize } from './localization';
 import { ToolPointerHandler } from './tool-pointer-handler';
 import { worldToScreen, copyTable, ACCENT_COLOR } from './tool-utils';
+import { getToolContext } from './tools/context';
+import type { ToolContext } from './tools/context';
 import type { Global } from './types';
 
 type XyzPoint = {
@@ -40,8 +42,15 @@ type PanelRow = {
     coords: HTMLSpanElement;
 };
 
-// Durée du retour « Copié » dans le panneau.
-const COPIED_FEEDBACK_MS = 1500;
+// Durée du retour « Copié ».
+const COPIED_FEEDBACK_MS = 2500;
+
+const OWNER = 'pointMode';
+
+type Snapshot = {
+    points: { label: string, pos: [number, number, number] }[];
+    next: number;
+};
 
 const LABEL_FONT = '12px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
 
@@ -64,19 +73,17 @@ class PointTool {
 
     private keyHandler: ((e: KeyboardEvent) => void) | null = null;
 
-    private panel: HTMLDivElement | null = null;
+    private panel: HTMLElement | null = null;
+
+    private active = false;
 
     private listEl: HTMLDivElement | null = null;
 
     private emptyEl: HTMLDivElement | null = null;
 
-    private copyAllButton: HTMLButtonElement | null = null;
-
-    private statusEl: HTMLDivElement | null = null;
 
     private rows: PanelRow[] = [];
 
-    private statusTimer: ReturnType<typeof setTimeout> | null = null;
 
     private pickMode: PickMode = 'point';
 
@@ -111,14 +118,59 @@ class PointTool {
     constructor(global: Global) {
         this.global = global;
         this.pointerHandler = new ToolPointerHandler(global, {
+            owner: OWNER,
             onCanvasClick: pos => this.handleClick(pos),
             // En sélection du zéro, un clic sur un point existant vise le
             // modèle dessous au lieu de saisir le point.
             getDraggablePoints: () => (this.pickMode === 'point' ? this.points.map(p => p.pos) : []),
-            // Échap annule d'abord une sélection du zéro en cours.
-            onClear: () => (this.pickMode === 'point' ? this.clearAll() : this.setPickMode('point')),
-            isEmpty: () => this.pickMode === 'point' && this.points.length === 0
+            // Le « tracé en cours » de cet outil est la visée du zéro ou de
+            // l'axe : clic droit et Échap l'annulent.
+            isTracing: () => this.pickMode !== 'point',
+            removeLastPoint: () => this.setPickMode('point'),
+            abandonTracing: () => this.setPickMode('point'),
+            snapshot: () => this.snapshot(),
+            restore: s => this.restore(s as Snapshot),
+            clickLabel: () => this.ctx.say('history.point-added')
         });
+    }
+
+    private get ctx(): ToolContext {
+        return getToolContext();
+    }
+
+    // ── Historique ──
+
+    private snapshot(): Snapshot {
+        return {
+            points: this.points.map(p => ({ label: p.label, pos: [p.pos.x, p.pos.y, p.pos.z] })),
+            next: this.nextNumber
+        };
+    }
+
+    private restore(s: Snapshot) {
+        this.points = s.points.map(p => ({ label: p.label, pos: new Vec3(p.pos[0], p.pos[1], p.pos[2]) }));
+        this.nextNumber = s.next;
+        this.pointerHandler.reset();
+        this.rebuildList();
+        this.global.app.renderNextFrame = true;
+    }
+
+    private updateHint() {
+        if (!this.active) return;
+        const ctx = this.ctx;
+        if (this.pickMode !== 'point') {
+            ctx.hint.set(OWNER, {
+                text: ctx.say(this.pickMode === 'zero' ? 'zero.pick-zero' : 'zero.pick-axis'),
+                keys: [{ key: ctx.say('keys.esc'), label: ctx.say('keys.cancel') }]
+            });
+        } else if (this.points.length === 0) {
+            ctx.hint.set(OWNER, { text: ctx.say('point.hint.first') });
+        } else {
+            ctx.hint.set(OWNER, {
+                text: ctx.say('point.hint.more'),
+                keys: [{ key: ctx.say('keys.delete'), label: ctx.say('keys.delete-point') }, { key: 'Ctrl Z', label: ctx.say('keys.undo') }]
+            });
+        }
     }
 
     activate() {
@@ -134,8 +186,10 @@ class PointTool {
         this.drawCanvas.style.cssText = 'position:fixed;top:0;left:0;pointer-events:none;';
         this.overlay.appendChild(this.drawCanvas);
 
+        this.active = true;
         this.showPanel();
         this.pointerHandler.activate();
+        this.updateHint();
         this.global.events.on('coords:changed', this.coordsHandler);
 
         this.keyHandler = (event: KeyboardEvent) => {
@@ -145,7 +199,7 @@ class PointTool {
             const selected = this.pointerHandler.selectedIndex;
             if (selected >= 0 && selected < this.points.length) {
                 event.preventDefault();
-                this.deletePoint(selected);
+                this.deleteTracked(selected);
             }
         };
         document.addEventListener('keydown', this.keyHandler);
@@ -169,11 +223,13 @@ class PointTool {
             this.keyHandler = null;
         }
 
+        this.active = false;
         this.pointerHandler.deactivate();
         this.global.events.off('coords:changed', this.coordsHandler);
         this.pickMode = 'point';
 
         this.removePanel();
+        this.ctx.hint.clear(OWNER);
 
         if (this.overlay) {
             this.overlay.remove();
@@ -181,8 +237,7 @@ class PointTool {
         }
 
         this.drawCanvas = null;
-        this.points = [];
-        this.nextNumber = 1;
+        // Les points restent : ils reviennent à la réouverture.
     }
 
     destroy() {
@@ -214,7 +269,8 @@ class PointTool {
             return;
         }
 
-        this.points.push({ label: `P${this.nextNumber++}`, pos });
+        this.points.push({ label: `P${this.nextNumber++}`, pos: pos.clone() });
+        if (this.points.length === 1) this.ctx.shell.suggest('half');
         this.rebuildList();
         this.global.app.renderNextFrame = true;
     }
@@ -229,12 +285,24 @@ class PointTool {
         this.global.app.renderNextFrame = true;
     }
 
+    private deleteTracked(index: number) {
+        const label = this.points[index]?.label;
+        if (!label) return;
+        this.pointerHandler.track(this.ctx.say('history.point-deleted', { name: label }), () => this.deletePoint(index));
+    }
+
     private clearAll() {
         this.points = [];
         this.nextNumber = 1;
         this.pointerHandler.reset();
         this.rebuildList();
         this.global.app.renderNextFrame = true;
+    }
+
+    private clearFromButton() {
+        const ctx = this.ctx;
+        const done = this.pointerHandler.track(ctx.say('history.points-cleared'), () => this.clearAll());
+        if (done) ctx.toast.show(ctx.say('point.cleared'), { label: ctx.say('history.undo'), onClick: () => ctx.undo() });
     }
 
     // Coordonnées affichées : repère source, ou relatives au zéro.
@@ -336,25 +404,18 @@ class PointTool {
     private showPanel() {
         this.removePanel();
 
-        this.panel = document.createElement('div');
-        this.panel.id = 'pointPanel';
+        const ctx = this.ctx;
+        const body = ctx.shell.open(OWNER, localize('artlight.point.title'));
+        body.textContent = '';
+        this.panel = body;
 
-        const header = document.createElement('div');
-        header.className = 'point-header';
-        const title = document.createElement('span');
-        title.className = 'point-title';
-        title.textContent = localize('artlight.point.title');
+        // Le nom du repère s'affiche à côté du titre (refreshZero).
         this.frameEl = document.createElement('span');
-        this.frameEl.className = 'point-frame';
-        header.append(title, this.frameEl);
-        this.panel.appendChild(header);
 
         this.panel.appendChild(this.buildProjectionSection());
 
-        this.panel.appendChild(this.buildZeroSection());
-
         this.emptyEl = document.createElement('div');
-        this.emptyEl.className = 'point-empty';
+        this.emptyEl.className = 'tool-note';
         this.emptyEl.textContent = localize('artlight.point.empty');
         this.panel.appendChild(this.emptyEl);
 
@@ -362,26 +423,29 @@ class PointTool {
         this.listEl.className = 'point-list';
         this.panel.appendChild(this.listEl);
 
-        this.copyAllButton = document.createElement('button');
-        this.copyAllButton.className = 'point-copy-all';
-        this.copyAllButton.textContent = localize('artlight.point.copy-all');
-        this.copyAllButton.addEventListener('click', () => {
-            this.copy(this.points.map(p => coordsForClipboard(this.coordsOf(p))));
-        });
-        this.panel.appendChild(this.copyAllButton);
-
-        this.statusEl = document.createElement('div');
-        this.statusEl.className = 'point-status';
-        this.statusEl.setAttribute('aria-live', 'polite');
-        this.panel.appendChild(this.statusEl);
+        this.panel.appendChild(this.buildZeroSection());
 
         this.noteEl = document.createElement('div');
-        this.noteEl.className = 'point-note';
+        this.noteEl.className = 'tool-note';
         this.panel.appendChild(this.noteEl);
 
-        this.overlay?.appendChild(this.panel);
         this.refreshZero();
         this.rebuildList();
+    }
+
+    private updateActions() {
+        if (!this.panel) return;
+        const ctx = this.ctx;
+        const none = this.points.length === 0;
+        ctx.shell.setActions(OWNER, [
+            {
+                label: localize('artlight.point.copy-all'),
+                onClick: () => this.copy(this.points.map(p => coordsForClipboard(this.coordsOf(p)))),
+                disabled: none,
+                primary: !none
+            },
+            { label: ctx.say('shell.clear'), onClick: () => this.clearFromButton(), disabled: none }
+        ]);
     }
 
     // ── Système géoréférencé (TKT-227) ──
@@ -537,6 +601,7 @@ class PointTool {
         const zero = coords.zero;
 
         if (this.frameEl) this.frameEl.textContent = coords.frameName;
+        if (this.panel) this.ctx.shell.setSummary(OWNER, coords.frameName);
 
         // Le repère relatif ne dépend pas du système : bascules et note sur H
         // masquées tant qu'un zéro est actif.
@@ -585,6 +650,7 @@ class PointTool {
         }
 
         this.updateRowValues();
+        this.updateHint();
     }
 
     private rebuildList() {
@@ -612,7 +678,7 @@ class PointTool {
             del.setAttribute('aria-label', `${localize('artlight.point.delete')} ${point.label}`);
             del.addEventListener('click', (event) => {
                 event.stopPropagation();
-                this.deletePoint(index);
+                this.deleteTracked(index);
             });
 
             const copyRow = () => {
@@ -632,8 +698,9 @@ class PointTool {
         });
 
         this.emptyEl?.classList.toggle('hidden', this.points.length > 0);
-        if (this.copyAllButton) this.copyAllButton.disabled = this.points.length === 0;
+        this.updateActions();
         this.updateRowValues();
+        this.updateHint();
     }
 
     private updateRowValues() {
@@ -658,28 +725,16 @@ class PointTool {
     }
 
     private showStatus(message: string) {
-        if (!this.statusEl) return;
-        this.statusEl.textContent = message;
-        if (this.statusTimer) clearTimeout(this.statusTimer);
-        this.statusTimer = setTimeout(() => {
-            this.statusTimer = null;
-            if (this.statusEl) this.statusEl.textContent = '';
-        }, COPIED_FEEDBACK_MS);
+        this.ctx.hint.flash(message, COPIED_FEEDBACK_MS);
     }
 
     private removePanel() {
-        if (this.statusTimer) {
-            clearTimeout(this.statusTimer);
-            this.statusTimer = null;
-        }
         if (this.panel) {
-            this.panel.remove();
+            this.ctx.shell.close(OWNER);
             this.panel = null;
         }
         this.listEl = null;
         this.emptyEl = null;
-        this.copyAllButton = null;
-        this.statusEl = null;
         this.rows = [];
         this.frameEl = null;
         this.zeroButton = null;
