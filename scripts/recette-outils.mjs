@@ -1082,7 +1082,109 @@ const coupe = async (browser) => {
     await tel.ctx.close();
 };
 
-const QUOI = (process.env.RECETTE ?? 'socle,visee,carnet,zone,coupe').split(',');
+// Lot F, côté visualisateur : visite « essentiels », relevés préparés passés
+// par la page qui contient la visite, relevés du compte du client.
+const T_F = '2026-12-19T10:00:00.000Z';
+const carnetDe = releves => ({ format: 'artlight.releves/1', releves, compteurs: {} });
+const pointF = (id, ref, nom) => ({ id, type: 'point', nom, ref, visible: true, cree: T_F, modifie: T_F, origine: 'visiteur', position: [0, 0.5, 3.25] });
+
+const lotF = async (browser) => {
+    // 1. Visite publique réglée sur « essentiels ».
+    {
+        const { ctx, page, errors } = await open(browser, { width: 1440, height: 900, touch: false });
+        await page.goto(page.url() + '&outils=essentiels', { waitUntil: 'load' });
+        await page.waitForFunction(() => !document.querySelector('#controlsWrap')?.classList.contains('hidden'), null, { timeout: 120000 });
+        await page.waitForTimeout(3000);
+        await press(page, false, 'measure');
+        await page.waitForTimeout(300);
+        const barre = await page.evaluate(() => [...document.querySelectorAll('#toolDock .dockTool')].filter(b => !b.classList.contains('hidden')).map(b => b.id));
+        check('essentiels : Mesure, Relevés, Annuler et Aide seuls dans la barre', barre.join() === 'measure,releves,toolUndo,info', barre.join());
+        await shot(page, 'lotf-01-essentiels');
+        check('essentiels : aucune erreur de page', errors.length === 0, errors.join(' | '));
+        await ctx.close();
+    }
+
+    // 2. Relevés préparés passés par la page (iframe, postMessage).
+    {
+        const ctx = await browser.newContext({ viewport: { width: 1200, height: 800 }, locale: 'fr-FR', deviceScaleFactor: 1 });
+        const page = await ctx.newPage();
+        const errors = [];
+        page.on('pageerror', e => errors.push(e.message));
+        const viewer = `${BASE}?content=./${SCENE}/scene.ply&settings=./${SCENE}/settings.json&webgl&nointro&lang=fr`;
+        const carnet = carnetDe([pointF('00000000-0000-4000-8000-0000000000a1', 'P1', 'Regard EU')]);
+        await page.route(`${BASE}hote-essai.html`, route => route.fulfill({
+            contentType: 'text/html',
+            body: `<!doctype html><html><body style="margin:0">
+<iframe id="v" src="${viewer}" style="border:0;width:100vw;height:100vh"></iframe>
+<script>
+window.recu = [];
+window.addEventListener('message', (e) => {
+  if (e.source !== document.getElementById('v').contentWindow) return;
+  window.recu.push(e.data);
+  if (e.data && e.data.type === 'artlight:pret') e.source.postMessage({ type: 'artlight:config', relevesPrepares: ${JSON.stringify(carnet)} }, '*');
+});
+</script></body></html>`
+        }));
+        await page.goto(`${BASE}hote-essai.html`, { waitUntil: 'load' });
+        const frame = page.frames().find(f => f !== page.mainFrame());
+        await frame.waitForFunction(() => !document.querySelector('#controlsWrap')?.classList.contains('hidden'), null, { timeout: 120000 });
+        await page.waitForTimeout(3000);
+        const annonce = await page.evaluate(() => window.recu.some(d => d && d.type === 'artlight:pret' && d.v === 1));
+        await frame.evaluate(() => document.getElementById('releves')?.click());
+        await page.waitForTimeout(600);
+        const carnetTexte = await frame.evaluate(() => document.querySelector('#toolShell')?.innerText ?? '');
+        check('hôte : le visualisateur s\'annonce à la page', annonce);
+        check('hôte : relevés préparés reçus de la page', /Regard EU/.test(carnetTexte) && /Artlight/i.test(carnetTexte), oneLine(carnetTexte).slice(0, 120));
+        await page.screenshot({ path: join(OUT, 'lotf-02-hote.png') });
+        check('hôte : aucune erreur de page', errors.length === 0, errors.join(' | '));
+        await ctx.close();
+    }
+
+    // 3. Relevés du compte : lus, réunis à ceux de l'appareil, réécrits.
+    {
+        const api = 'http://localhost:3014/api/visites/maison/releves';
+        const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'fr-FR', deviceScaleFactor: 1 });
+        const page = await ctx.newPage();
+        const errors = [];
+        page.on('pageerror', e => errors.push(e.message));
+        const ecrits = [];
+        const cors = { 'access-control-allow-origin': BASE.replace(/\/$/, ''), 'access-control-allow-credentials': 'true', 'access-control-allow-methods': 'GET, PUT', 'access-control-allow-headers': 'content-type' };
+        await page.route(api, async (route) => {
+            const req = route.request();
+            if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
+            if (req.method() === 'PUT') {
+                ecrits.push(JSON.parse(req.postData() ?? '{}'));
+                return route.fulfill({ status: 200, headers: { ...cors, 'content-type': 'application/json' }, body: '{"ok":true}' });
+            }
+            return route.fulfill({
+                status: 200,
+                headers: { ...cors, 'content-type': 'application/json' },
+                body: JSON.stringify({ lectureSeule: false, carnet: carnetDe([pointF('00000000-0000-4000-8000-0000000000b1', 'P1', 'Compteur gaz')]) })
+            });
+        });
+        const url = `${BASE}?content=./${SCENE}/scene.ply&settings=./${SCENE}/settings.json&webgl&nointro&lang=fr&relevesApi=${encodeURIComponent(api)}`;
+        await page.goto(url, { waitUntil: 'load' });
+        await page.waitForFunction(() => !document.querySelector('#controlsWrap')?.classList.contains('hidden'), null, { timeout: 120000 });
+        await page.waitForTimeout(4000);
+        cam = settings.cameras[0].initial;
+        const vw = 1440, vh = 900;
+        const pts = facade(vw, vh, { x0: 40, x1: 1080, y0: 80, y1: 800 });
+        await measure(page, false, pts);
+        await setTool(page, false, 'measure', false);
+        await page.waitForTimeout(3500);
+        await openCarnet(page);
+        const liste = await rows(page);
+        const dernier = ecrits.at(-1);
+        const refs = dernier?.releves?.map(r => r.ref).sort().join() ?? '';
+        check('compte : le carnet du compte rejoint celui de l\'appareil', liste.some(r => /Compteur gaz/.test(r.text)) && liste.some(r => /^M1/.test(r.text)), liste.map(r => r.text).join(' | '));
+        check('compte : le carnet réuni repart au compte 2 s après', refs === 'M1,P1', `${ecrits.length} écriture(s), ${refs}`);
+        await shot(page, 'lotf-03-compte');
+        check('compte : aucune erreur de page', errors.length === 0, errors.join(' | '));
+        await ctx.close();
+    }
+};
+
+const QUOI = (process.env.RECETTE ?? 'socle,visee,carnet,zone,coupe,lotf').split(',');
 const veut = (...noms) => noms.some(n => QUOI.includes(n));
 const browser = await chromium.launch({ args: ARGS });
 try {
@@ -1100,6 +1202,7 @@ try {
     if (veut('carnet')) await carnet(browser);
     if (veut('zone')) await zones(browser);
     if (veut('coupe')) await coupe(browser);
+    if (veut('lotf')) await lotF(browser);
 } finally {
     await browser.close();
 }

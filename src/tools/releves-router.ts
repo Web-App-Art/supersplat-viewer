@@ -35,6 +35,9 @@ const ouvrirReleve = (r: Releve, options: { aller?: boolean; outil?: boolean } =
     ctx.releves.select(r.id);
     if (options.outil === false || !ctx.releves.isMine(r.id)) return;
     const mode = outilDe(r);
+    // visite réglée sur « essentiels » : la vue va au relevé, l'outil ne
+    // s'ouvre pas (lot F)
+    if (!ctx.toolAllowed(mode)) return;
     ctx.openTool(mode);
     ouvertures.get(mode)?.(r);
 };

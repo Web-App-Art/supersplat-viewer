@@ -471,6 +471,8 @@ type ToolContext = {
     reinstate: <S>(restore: (s: S) => void, s: Capture<S>) => void;
     // Ouvre un outil (et ferme les autres).
     openTool: (mode: ToolMode) => void;
+    // Outil proposé dans cette visite (tous, ou Mesure seule : lot F).
+    toolAllowed: (mode: ToolMode) => boolean;
     // Ouvre le panneau « Relevés » (et ferme les outils).
     openCarnet: () => void;
     undo: () => void;
@@ -496,6 +498,7 @@ const initToolContext = (global: Global): ToolContext => {
 
     const ui = document.getElementById('ui') ?? document.body;
     const isTouch = () => global.state.inputMode === 'touch';
+    const toolAllowed = (mode: ToolMode) => global.config.tools !== 'essential' || mode === 'measureMode';
     const history = new History();
     const hint = new ToolHint(ui, isTouch);
     const shell = new ToolShell(ui, () => closeTools(global.state));
@@ -573,7 +576,10 @@ const initToolContext = (global: Global): ToolContext => {
         track,
         capture,
         reinstate,
-        openTool: mode => openTool(global.state, mode),
+        openTool: (mode) => {
+            if (toolAllowed(mode)) openTool(global.state, mode);
+        },
+        toolAllowed,
         openCarnet: () => openCarnet(global.state),
         undo,
         redo

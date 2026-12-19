@@ -151,6 +151,12 @@ type ProjectScene = {
      * `artlight.releves/1` relatif au project.json. Lecture seule.
      */
     releves?: string;
+    /**
+     * ARTLIGHT (lot F, D7) : outils proposés. `essential` : Mesure seule
+     * (avec Relevés, Annuler, Aide), pour une visite publique. Le paramètre
+     * `outils` de l'adresse l'emporte.
+     */
+    tools?: 'all' | 'essential';
 };
 
 type Project = {

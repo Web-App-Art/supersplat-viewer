@@ -1016,5 +1016,7 @@
     "artlight.section.readout.help-measuring": "Click: first point, then second point · « Measure » again to stop",
     "artlight.section.readout.help-touch": "− and +: zoom · drag: pan · « Measure » to measure between two points",
     "artlight.section.readout.help-measuring-touch": "Tap the first point, then the second · « Measure » again to stop",
-    "artlight.section.readout.measure-next-touch": "Tap the second point of the measurement."
+    "artlight.section.readout.measure-next-touch": "Tap the second point of the measurement.",
+    "artlight.releves.account.linked": "Your measurements are kept in your client area.",
+    "artlight.releves.account.too-large": "Notebook too large for your client area: it stays on this device."
 }

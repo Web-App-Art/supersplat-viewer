@@ -682,7 +682,7 @@ Lot D en une PR : la zone (5.1 et 5.2) et la Coupe (5.3).
 
 ## 6. Lot F : raccords au CRM, au site et à l'espace client
 
-Dépôt `artlight`. Un ticket à part, après les lots du visualisateur.
+Dépôt `artlight`. Un ticket à part, après les lots du visualisateur. Le visualisateur a sa part (essentiels, pont avec la page, synchro du compte), livrée dans la PR du lot F du fork.
 
 ### 6.1 Réglage par visite (D7)
 
@@ -723,6 +723,27 @@ Dépôt `artlight`. Un ticket à part, après les lots du visualisateur.
 - Fusion : à l'ouverture, les relevés du compte et ceux de l'appareil sont réunis par
   identifiant, le plus récent gagne ; un relevé effacé l'est des deux côtés (pierre
   tombale de 30 jours).
+
+### 6.4 Précisions du lot F côté visualisateur
+
+- « Essentiels » : `config.tools` vient de `?outils=essentiels`, sinon du champ `tools`
+  de la scène dans le `project.json` (l'adresse gagne). Barre : Mesure, Relevés, Annuler,
+  Aide. Un relevé d'un autre outil se lit dans le carnet mais ne rouvre pas son outil
+  (`ctx.toolAllowed`), et un outil fermé ne s'ouvre pas par l'état.
+- Pont avec la page : `src/tools/hote.ts`. Seulement dans une iframe ; message accepté
+  de la fenêtre parente et d'une origine `https://(www.|clients.|crm.)(preprod.)artlight.fr`
+  ou `http://localhost|127.0.0.1`. Le carnet reçu passe par `lireCarnet` (relevés
+  « Préparés par Artlight », jamais modifiables).
+- Compte : `src/tools/releves-compte.ts`. `relevesApi` n'est suivi que vers
+  `clients.artlight.fr`, `clients.preprod.artlight.fr` ou `localhost` (https exigé hors
+  `localhost`). Réponse attendue du `GET` : `{ carnet, lectureSeule }`. Le `PUT` porte un
+  `.releves.json` (`supprimes` = pierres tombales) ; `413` : le carnet reste sur
+  l'appareil, dit une fois. Fusion pure dans `releves-fusion.ts` (bancs
+  `tests/fusion.test.mjs`) : un même numéro sur deux relevés distincts renumérote le
+  plus récent.
+- Recette : `RECETTE=lotf` (8 vérifications) : la page hôte et l'API du compte sont
+  simulées par Playwright, aucune app du monorepo n'est lancée. Recette complète (défaut
+  `socle,visee,carnet,zone,coupe,lotf`) : 113 sur 113 le 19/12/2026.
 
 Recette du lot B : `RECETTE=visee node scripts/recette-outils.mjs <dossier>`
 (14 vérifications), ou une partie à la fois (`dehors`, `aplomb`, `sejour`, `telephone`,

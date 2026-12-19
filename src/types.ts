@@ -35,6 +35,9 @@ type Config = {
 
     noui: boolean;
     noanim: boolean;
+    // ARTLIGHT (outils v2, lot F) : outils proposés, tous ou Mesure seule
+    // (`?outils=essentiels`, ou `tools` de la scène du project.json).
+    tools?: 'all' | 'essential';
     nointro: boolean;                           // ARTLIGHT: supprime l'animation d'intro générée quand la scène n'a pas d'animTrack
     speed?: unknown;                            // ARTLIGHT (TKT-241): niveau de vitesse par défaut de la scène (1 à 5), voir move-speed.ts
     collisionLock?: boolean;                    // ARTLIGHT: collision imposée, on n'entre pas (project.json, scène « collisionLock »)

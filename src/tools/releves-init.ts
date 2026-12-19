@@ -2,7 +2,9 @@ import { Vec3 } from 'playcanvas';
 
 import { initCarnet } from './carnet';
 import { getToolContext } from './context';
+import { initHote } from './hote';
 import { initRelevesOverlay } from './overlay';
+import { initRelevesCompte } from './releves-compte';
 import { decoderLien, lireCarnetTexte } from './releves-model';
 import type { Vue } from './releves-model';
 import { resolveScene } from '../project';
@@ -98,6 +100,9 @@ const initReleves = (global: Global, sceneKey?: string) => {
     }
 
     chargerPrepares();
+    // lot F : réglages de la page qui contient la visite, relevés du compte
+    initHote();
+    initRelevesCompte();
 };
 
 export { initReleves, cleDeScene };

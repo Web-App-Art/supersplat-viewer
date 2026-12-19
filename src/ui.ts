@@ -1102,8 +1102,16 @@ const initUI = (global: Global) => {
         document.body.classList.toggle('tool-open', isToolActive(state));
     };
 
+    // Visite publique réglée sur « essentiels » (lot F, D7) : Mesure seule.
+    // Ce n'est pas une protection (l'adresse se modifie), un choix
+    // d'ergonomie : les autres outils quittent la barre et ne s'ouvrent pas.
+    const essentiels = config.tools === 'essential';
+    const permis = (mode: ToolMode) => !essentiels || mode === 'measureMode';
+    document.body.classList.toggle('outils-essentiels', essentiels);
+
     for (const mode of TOOL_MODES) {
         const button = toolButtons[mode];
+        if (!permis(mode)) button.classList.add('hidden');
         const label = button.querySelector('.dockLabel')?.textContent ?? '';
         button.setAttribute('aria-label', label);
         button.setAttribute('aria-pressed', 'false');
@@ -1120,6 +1128,10 @@ const initUI = (global: Global) => {
             state[mode] = open;
         });
         events.on(`${mode}:changed`, (value: boolean) => {
+            if (value && !permis(mode)) {
+                state[mode] = false;
+                return;
+            }
             button.classList.toggle('active', value);
             button.setAttribute('aria-pressed', String(value));
             updateToolOpen();
