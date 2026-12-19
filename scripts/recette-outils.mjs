@@ -514,15 +514,17 @@ const viseeDehors = async (browser) => {
 // sous le débord) se voit d'en bas, jamais d'en haut.
 const viseeAplomb = async (browser) => {
     const vw = 1440, vh = 900;
-    writeView('vue-face.json', { position: [-3.5, 1.6, 9], target: [-3.5, 1.4, 3] });
+    // x = 3,0 : hors de la terrasse du lot D (x de −6 à 0), entre la porte et
+    // l'angle est.
+    writeView('vue-face.json', { position: [3.0, 1.6, 9], target: [3.0, 1.4, 3] });
     const { ctx, page, errors } = await open(browser, { width: vw, height: vh, touch: false, view: 'vue-face.json' });
     await setTool(page, false, 'measure', true);
     await setMode(page, 'line');
 
     // Pied de façade (arête façade / trottoir), puis Maj près de l'égout :
     // d'aplomb, l'arête de l'égout donne la hauteur.
-    const pied = project([-3.5, 0, 3.25], vw, vh);
-    const egout = project([-3.5, 2.6, 3.25], vw, vh);
+    const pied = project([3.0, 0, 3.25], vw, vh);
+    const egout = project([3.0, 2.6, 3.25], vw, vh);
     await click(page, off(pied, 2, -3));
     await page.keyboard.down('Shift');
     await page.mouse.move(egout[0] + 6, egout[1] + 5, { steps: 3 });
@@ -815,7 +817,272 @@ const carnet = async (browser) => {
     await en.ctx.close();
 };
 
-const QUOI = (process.env.RECETTE ?? 'socle,visee,carnet').split(',');
+
+// ── Lot D : une zone lue en surface, planéité et cubature ──
+
+// Nombre lu en tête du panneau, dans l'unité donnée (m², m³).
+const readUnit = (t, unit) => {
+    const m = t.replace(/\u202f|\u00a0/g, ' ').match(new RegExp(`(\\d+(?: \\d{3})*),(\\d+) ${unit}`));
+    return m ? Number(`${m[1].replace(/ /g, '')}.${m[2]}`) : null;
+};
+const sol = (u, v) => -0.05 + 0.03 * u + 0.02 * Math.sin(v * 0.6);
+const tab = async (page, mode) => {
+    await page.click(`#toolShell .tool-shell-tabs [data-tab="${mode}"]`);
+    await page.waitForTimeout(800);
+};
+const shellRow = (page, label) => page.evaluate((l) => {
+    const row = [...document.querySelectorAll('#toolShell .shell-row, #toolShell tr, #toolShell .tool-row')].find(r => r.innerText.startsWith(l));
+    return row?.innerText ?? '';
+}, label);
+const contour = async (page, pts, vw, vh, fin = 'entree') => {
+    for (let i = 0; i < pts.length; i++) {
+        const xy = project(pts[i], vw, vh);
+        if (fin === 'double' && i === pts.length - 1) {
+            await page.mouse.move(xy[0] - 8, xy[1] - 8);
+            await page.mouse.move(xy[0], xy[1], { steps: 3 });
+            await page.waitForTimeout(250);
+            await page.mouse.dblclick(xy[0], xy[1]);
+            await page.waitForTimeout(600);
+        } else {
+            await click(page, xy);
+        }
+    }
+    if (fin === 'entree') {
+        await page.keyboard.press('Enter');
+        await page.waitForTimeout(800);
+    }
+};
+
+const zones = async (browser) => {
+    const vw = 1440, vh = 900;
+    const { ctx, page, errors } = await open(browser, { width: vw, height: vh, touch: false, view: 'terrasse.json' });
+
+    // Terrasse : quatre coins, Entrée ferme ; 15,60 m².
+    await setTool(page, false, 'areaMeasure', true);
+    const D = [[-6, 0.15, 4.25], [0, 0.15, 4.25], [0, 0.15, 6.85], [-6, 0.15, 6.85]];
+    await contour(page, D, vw, vh);
+    const brute = readUnit(await waitSummary(page, /m²/), 'm²');
+    check('zone : terrasse lue 15,60 m² (± 0,10)', brute !== null && Math.abs(brute - 15.6) <= 0.1, fmt(brute));
+    const pente = await text(page, '#toolShell');
+    check('zone : pente et vue de dessus affichées', /Pente/i.test(pente) && /Vue de dessus/i.test(pente) && /Côtés \(4\)/i.test(pente), oneLine(pente).slice(0, 160));
+    await shot(page, 'zone-01-terrasse');
+
+    // Trappe retirée : 14,60 m², brute 15,60.
+    await page.click('#toolShell [data-action="ouverture"]');
+    await page.waitForTimeout(400);
+    const H = [[-3, 0.15, 5], [-2, 0.15, 5], [-2, 0.15, 6], [-3, 0.15, 6]];
+    await contour(page, H, vw, vh);
+    const nette = readUnit(await summary(page), 'm²');
+    const shellTxt = await text(page, '#toolShell');
+    check('zone : trappe retirée, 14,60 m² (± 0,10)', nette !== null && Math.abs(nette - 14.6) <= 0.1 && /Ouvertures retirées \(1\)/i.test(shellTxt) && /Surface brute/i.test(shellTxt), `${fmt(nette)} · ${oneLine(shellTxt).slice(0, 120)}`);
+    await shot(page, 'zone-02-trappe');
+
+    // Ctrl+Z rend la trappe, Ctrl+Maj+Z la retire de nouveau.
+    await page.keyboard.press('Control+z');
+    await page.waitForTimeout(500);
+    const sansTrappe = readUnit(await summary(page), 'm²');
+    await page.keyboard.press('Control+Shift+z');
+    await page.waitForTimeout(500);
+    const avecTrappe = readUnit(await summary(page), 'm²');
+    check('zone : annuler rend la trappe', sansTrappe !== null && Math.abs(sansTrappe - brute) < 0.01 && Math.abs(avecTrappe - nette) < 0.01, `${fmt(sansTrappe)} puis ${fmt(avecTrappe)}`);
+
+    // Onglets : la même zone lue en planéité puis en cubature.
+    const tabs = await page.evaluate(() => [...document.querySelectorAll('#toolShell .tool-shell-tabs button')].map(b => b.innerText));
+    check('zone : onglets Surface, Planéité, Cubature', tabs.join() === 'Surface,Planéité,Cubature', tabs.join());
+    await tab(page, 'flatnessMeasureMode');
+    await page.waitForFunction(() => /Écart type|Amplitude/.test(document.querySelector('#toolShell')?.innerText ?? ''), null, { timeout: 30000 }).catch(() => {});
+    const plan = await text(page, '#toolShell');
+    check('zone : Planéité reprend la zone', await isOn(page, 'flatnessMeasure') && /Écart type|Amplitude/.test(plan), oneLine(plan).slice(0, 120));
+    await shot(page, 'zone-03-planeite');
+    await tab(page, 'volumeMeasureMode');
+    const v = readUnit(await waitSummary(page, /m³/, 30000), 'm³');
+    // dessus de la terrasse à 0,15 au-dessus du sol autour : 15,60 × 0,15 ≈ 2,34 m³
+    // (le contour est celui de la terrasse, la trappe n'est retirée qu'en surface)
+    check('zone : Cubature reprend la zone (≈ 2,3 m³)', await isOn(page, 'volumeMeasure') && v !== null && v > 1.8 && v < 2.8, fmt(v));
+    await shot(page, 'zone-04-cubature-terrasse');
+    check('zone : aucune erreur de page (terrasse)', errors.length === 0, errors.join(' | '));
+    await ctx.close();
+
+    // Tas : contour de dix points sur le sol (en pente), fermé par un
+    // double-clic ; 3,78 m³ vrais, à 5 % près, depuis trois vues.
+    const tas = [];
+    for (const vue of ['tas-1.json', 'tas-2.json', 'tas-3.json']) {
+        const t = await open(browser, { width: vw, height: vh, touch: false, view: vue });
+        await setTool(t.page, false, 'volumeMeasure', true);
+        const pts = Array.from({ length: 10 }, (_, k) => {
+            const a = k / 10 * 2 * Math.PI;
+            const u = 7.2 + 2.2 * Math.cos(a), w = 6.0 + 2.2 * Math.sin(a);
+            return [u, sol(u, w), w];
+        });
+        await contour(t.page, pts, vw, vh, 'double');
+        await t.page.waitForFunction(() => document.querySelector('#toolShell [data-fiabilite]')?.dataset.fiabilite === 'fiable', null, { timeout: 60000 }).catch(() => {});
+        const val = readUnit(await waitSummary(t.page, /m³/, 30000), 'm³');
+        const fiab = await t.page.evaluate(() => document.querySelector('#toolShell [data-fiabilite]')?.dataset.fiabilite ?? '');
+        tas.push(val);
+        check(`zone : tas (${vue}) lu 3,78 m³ à 5 % près`, val !== null && Math.abs(val - 3.78) / 3.78 <= 0.05, `${fmt(val)} · ${fiab}`);
+        if (vue === 'tas-1.json') {
+            const ref = await text(t.page, '#toolShell');
+            check('zone : référence « Sol autour » et sa note', /Sol autour/.test(ref) && /Plan ajusté sur/.test(ref), oneLine(ref).slice(0, 160));
+            await shot(t.page, 'zone-05-tas');
+            // Altitude : le plan horizontal à la hauteur du pied du tas.
+            await t.page.click('#toolShell .volume-reference button:nth-child(3)');
+            await t.page.waitForTimeout(400);
+            await t.page.fill('#toolShell input[data-field="altitude"]', '0.20');
+            await t.page.press('#toolShell input[data-field="altitude"]', 'Enter');
+            await t.page.waitForTimeout(1500);
+            const alt = await text(t.page, '#toolShell');
+            check('zone : référence Altitude, remblai et déblai', /Au-dessus/.test(alt) && /En dessous/.test(alt) && /en moyenne à/.test(alt), oneLine(alt).slice(0, 200));
+            await shot(t.page, 'zone-06-altitude');
+        }
+        check(`zone : aucune erreur de page (${vue})`, t.errors.length === 0, t.errors.join(' | '));
+        await t.ctx.close();
+    }
+    const ok = tas.every(x => x !== null);
+    const ecart = ok ? (Math.max(...tas) - Math.min(...tas)) / 3.78 : 1;
+    check('zone : trois vues du tas à 2 % l\'une de l\'autre', ok && ecart <= 0.02, tas.map(fmt).join(' · '));
+};
+
+// Lot D, Coupe « profil d'abord » (R12) : le profil prend la largeur, les
+// réglages dans un volet, la vue ne bouge pas à la pose, clic sur le profil
+// sans mesure tant que « Mesurer » est éteint, « Voir de face ».
+// Part des pixels qui changent entre deux captures, au-dessus d'une ligne.
+const changement = (page, a, b, yMax) => page.evaluate(async ([a64, b64, y1]) => {
+    const lire = async (b) => {
+        const img = await createImageBitmap(await (await fetch(`data:image/png;base64,${b}`)).blob());
+        const c = new OffscreenCanvas(img.width, img.height);
+        const g = c.getContext('2d');
+        g.drawImage(img, 0, 0);
+        return g.getImageData(0, 0, img.width, Math.min(img.height, y1)).data;
+    };
+    const [p, q] = [await lire(a64), await lire(b64)];
+    let n = 0;
+    for (let i = 0; i < p.length; i += 4) {
+        if (Math.abs(p[i] - q[i]) + Math.abs(p[i + 1] - q[i + 1]) + Math.abs(p[i + 2] - q[i + 2]) > 40) n++;
+    }
+    return n / (p.length / 4);
+}, [a.toString('base64'), b.toString('base64'), yMax]);
+
+const coupe = async (browser) => {
+    const vw = 1440, vh = 900;
+    const { ctx, page, errors } = await open(browser, { width: vw, height: vh, touch: false });
+    // un point du mur sud, entre la porte et l'angle est
+    const cible = project([2.5, 1.2, 3.25], vw, vh).map(Math.round);
+    await setTool(page, false, 'section', true);
+    await page.mouse.move(vw - 5, 5);
+    await page.waitForTimeout(800);
+    const avant = await page.screenshot();
+    await page.mouse.click(cible[0], cible[1]);
+    await page.waitForSelector('#sectionPanel', { timeout: 20000 });
+    await page.waitForTimeout(2500);
+    await page.mouse.move(vw - 5, 5);
+    await page.waitForTimeout(600);
+    const apres = await page.screenshot();
+    await shot(page, 'coupe-01-posee');
+    const panneau = await rect(page, '#sectionPanel');
+    const bouge = await changement(page, avant, apres, Math.round(panneau.y - 10));
+    check('coupe : la vue ne bouge pas à la pose', bouge < 0.25, `${Math.round(bouge * 100)} % des pixels changent`);
+
+    const profil = await rect(page, '#sectionPanel .section-main');
+    check('coupe : le profil prend au moins 80 % de la largeur', profil.w >= 0.8 * panneau.w, `${Math.round(profil.w / panneau.w * 100)} %`);
+    const dansLecran = async (sel) => {
+        const r = await rect(page, sel);
+        return !!r && await shown(page, sel) && r.x >= 0 && r.y >= 0 && r.x + r.w <= vw + 1 && r.y + r.h <= vh + 1;
+    };
+    const garder = await dansLecran('#sectionPanel .section-keep button');
+    const exports = await Promise.all(['dxf', 'pdf', 'png', 'csv'].map(k => dansLecran(`#sectionPanel [data-export="${k}"]`)));
+    check('coupe : Garder et les quatre exports visibles sans défiler', garder && exports.every(Boolean), `Garder ${garder}, exports ${exports.join()}`);
+
+    // Un clic sur le profil ne mesure rien tant que « Mesurer » est éteint.
+    const lecture = () => text(page, '#sectionPanel .section-readout');
+    const dans = (r, fx, fy) => [Math.round(r.x + r.w * fx), Math.round(r.y + r.h * fy)];
+    const canvas = await rect(page, '#sectionPanel .section-main canvas');
+    await page.mouse.click(...dans(canvas, 0.4, 0.5));
+    await page.waitForTimeout(400);
+    await page.mouse.move(vw - 5, 5);
+    await page.waitForTimeout(300);
+    const sansMesure = await lecture();
+    await page.click('#sectionPanel .section-measure-toggle');
+    await page.waitForTimeout(300);
+    const aide = await lecture();
+    await page.mouse.click(...dans(canvas, 0.3, 0.5));
+    await page.waitForTimeout(300);
+    await page.mouse.click(...dans(canvas, 0.7, 0.5));
+    await page.waitForTimeout(400);
+    await page.mouse.move(vw - 5, 5);
+    await page.waitForTimeout(300);
+    const avecMesure = await lecture();
+    check('coupe : sans « Mesurer », un clic sur le profil ne mesure pas', !/\d,\d{2} m/.test(sansMesure) && !/second point|suivant/i.test(sansMesure), oneLine(sansMesure));
+    check('coupe : avec « Mesurer », deux clics mesurent', /\d,\d{2} m/.test(avecMesure) && /premier point/i.test(aide), oneLine(avecMesure).slice(0, 90));
+    await shot(page, 'coupe-02-mesure');
+
+    // Volet Réglages.
+    await page.click('#sectionPanel .section-settings-toggle');
+    await page.waitForTimeout(500);
+    const volet = await shown(page, '#sectionPanel .section-side');
+    const profil2 = await rect(page, '#sectionPanel .section-main');
+    check('coupe : « Réglages » ouvre le volet à côté du profil', volet && profil2.w > 0.5 * panneau.w && profil2.w < profil.w);
+    await shot(page, 'coupe-03-reglages');
+    await page.click('#sectionPanel .section-settings-toggle');
+    await page.waitForTimeout(300);
+
+    // Poignée : on tire le panneau vers le haut.
+    const poignee = await rect(page, '#sectionPanel .section-grip');
+    const h0 = (await rect(page, '#sectionPanel')).h;
+    await page.mouse.move(poignee.x + poignee.w / 2, poignee.y + poignee.h / 2);
+    await page.mouse.down();
+    await page.mouse.move(poignee.x + poignee.w / 2, poignee.y - 150, { steps: 6 });
+    await page.mouse.up();
+    await page.waitForTimeout(500);
+    const h1 = (await rect(page, '#sectionPanel')).h;
+    check('coupe : la poignée agrandit le panneau', h1 > h0 + 100, `${Math.round(h0)} → ${Math.round(h1)} px`);
+    // remise à la hauteur d'origine (gardée sur l'appareil)
+    await page.mouse.move(poignee.x + poignee.w / 2, poignee.y - 150 + poignee.h / 2);
+    await page.mouse.down();
+    await page.mouse.move(poignee.x + poignee.w / 2, poignee.y + poignee.h / 2, { steps: 6 });
+    await page.mouse.up();
+    await page.waitForTimeout(500);
+
+    // « Voir de face » déplace la vue.
+    const panneau2 = await rect(page, '#sectionPanel');
+    const avantFace = await page.screenshot();
+    await page.click('#sectionFace');
+    await page.waitForTimeout(3000);
+    await page.mouse.move(vw - 5, 5);
+    await page.waitForTimeout(500);
+    const apresFace = await page.screenshot();
+    const face = await changement(page, avantFace, apresFace, Math.round(panneau2.y - 10));
+    check('coupe : « Voir de face » place la vue face à la coupe', face > 0.4, `${Math.round(face * 100)} % des pixels changent`);
+    await shot(page, 'coupe-04-de-face');
+    await setTool(page, false, 'section', false);
+    check('coupe : aucune erreur de page', errors.length === 0, errors.join(' | '));
+    await ctx.close();
+
+    // Téléphone : Garder et les exports dans la feuille, sans défiler ;
+    // « Réglages » prend la place du profil.
+    const tel = await open(browser, { width: 390, height: 844, touch: true });
+    await setTool(tel.page, true, 'section', true);
+    await tel.page.touchscreen.tap(...project([2.5, 1.2, 3.25], 390, 844).map(Math.round));
+    await tel.page.waitForSelector('#sectionPanel', { timeout: 20000 });
+    await tel.page.waitForTimeout(2500);
+    await tel.page.screenshot({ path: join(OUT, 'coupe-05-telephone.png') });
+    const dansTel = async (sel) => {
+        const r = await rect(tel.page, sel);
+        return !!r && await shown(tel.page, sel) && r.x >= 0 && r.y >= 0 && r.x + r.w <= 391 && r.y + r.h <= 845;
+    };
+    const gT = await dansTel('#sectionPanel .section-keep button');
+    const eT = await Promise.all(['dxf', 'pdf', 'png', 'csv'].map(k => dansTel(`#sectionPanel [data-export="${k}"]`)));
+    const profilT = await shown(tel.page, '#sectionPanel .section-main canvas');
+    check('coupe tel : profil, Garder et exports visibles sans défiler', profilT && gT && eT.every(Boolean), `profil ${profilT}, Garder ${gT}, exports ${eT.join()}`);
+    await tel.page.tap('#sectionPanel .section-settings-toggle');
+    await tel.page.waitForTimeout(500);
+    const reglagesT = await shown(tel.page, '#sectionPanel .section-side') && !(await shown(tel.page, '#sectionPanel .section-main'));
+    check('coupe tel : « Réglages » prend la place du profil', reglagesT);
+    await tel.page.screenshot({ path: join(OUT, 'coupe-06-telephone-reglages.png') });
+    check('coupe tel : aucune erreur de page', tel.errors.length === 0, tel.errors.join(' | '));
+    await tel.ctx.close();
+};
+
+const QUOI = (process.env.RECETTE ?? 'socle,visee,carnet,zone,coupe').split(',');
 const veut = (...noms) => noms.some(n => QUOI.includes(n));
 const browser = await chromium.launch({ args: ARGS });
 try {
@@ -831,6 +1098,8 @@ try {
     if (veut('visee', 'telephone')) await viseeTelephone(browser);
     if (veut('visee', 'angles')) await viseeAngles(browser);
     if (veut('carnet')) await carnet(browser);
+    if (veut('zone')) await zones(browser);
+    if (veut('coupe')) await coupe(browser);
 } finally {
     await browser.close();
 }

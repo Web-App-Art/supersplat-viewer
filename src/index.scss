@@ -1950,24 +1950,21 @@ $minimap-size-narrow: 110px;
     }
 }
 
-// Panneau en bas de l'écran, au-dessus de la barre d'outils : réglages à
-// gauche, profil à droite.
+// Panneau en bas de l'écran, au-dessus de la barre d'outils : le profil sur
+// toute la largeur, les réglages dans un volet à sa droite (lot D, R12). Sa
+// hauteur (de 25 à 70 % de l'écran) se règle par la poignée du haut.
 #sectionPanel.section-dock {
     top: auto;
     left: max(16px, env(safe-area-inset-left));
     right: max(16px, env(safe-area-inset-right));
     bottom: 64px;
     width: auto;
-    height: min(42vh, 460px);
-    max-height: none;
+    height: 42vh;
+    max-height: calc(100vh - 64px - 12px);
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    padding: 10px 14px 12px;
-
-    &.large {
-        height: calc(100vh - 64px - 76px);
-    }
+    padding: 14px 14px 12px;
 
     // ARTLIGHT (TKT-278) : réduit, il ne garde que son en-tête. La règle
     // commune (.tool-panel.collapsed) perdait face à .section-body plus bas :
@@ -1975,14 +1972,91 @@ $minimap-size-narrow: 110px;
     &.collapsed {
         height: auto;
 
-        .section-body,
-        .section-enlarge {
+        .section-body {
             display: none;
         }
     }
 
     .tool-header {
         flex: none;
+    }
+
+    // Poignée : on tire le panneau, un appui le replie.
+    .section-grip {
+        position: absolute;
+        top: 0;
+        left: 0;
+        right: 0;
+        height: 14px;
+        cursor: ns-resize;
+        touch-action: none;
+
+        &::after {
+            content: '';
+            position: absolute;
+            top: 5px;
+            left: 50%;
+            width: 40px;
+            height: 4px;
+            margin-left: -20px;
+            border-radius: 2px;
+            background: rgba(255, 255, 255, 0.28);
+        }
+
+        &:hover::after,
+        &:focus-visible::after {
+            background: rgba(255, 255, 255, 0.55);
+        }
+    }
+
+    // En-tête d'une ligne : nom, type, Mesurer, Réglages, puis Garder,
+    // Nouvelle coupe et les exports.
+    .section-head {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+
+        .tool-title {
+            flex: none;
+            white-space: nowrap;
+        }
+
+        .section-type {
+            flex: none;
+            width: auto;
+
+            .tool-seg-btn {
+                padding: 4px 10px;
+                white-space: nowrap;
+            }
+        }
+
+        .tool-header-actions {
+            flex: none;
+            gap: 6px;
+        }
+    }
+
+    .section-toggle {
+        flex: none;
+        white-space: nowrap;
+
+        &.on {
+            border-color: $tool-ok;
+            background: rgba(132, 204, 22, 0.16);
+            color: $tool-ok;
+        }
+    }
+
+    .section-export {
+        display: flex;
+        gap: 4px;
+
+        .tool-btn {
+            padding: 4px 8px;
+            white-space: nowrap;
+        }
     }
 
     .section-summary {
@@ -2006,8 +2080,12 @@ $minimap-size-narrow: 110px;
     }
 
     .section-side {
+        display: none;
         flex: none;
-        width: 280px;
+        order: 2;
+        width: 300px;
+        padding-left: 14px;
+        border-left: 1px solid rgba(255, 255, 255, 0.08);
         overflow-x: hidden;
         overflow-y: auto;
         padding-right: 6px;
@@ -2024,6 +2102,10 @@ $minimap-size-narrow: 110px;
         }
     }
 
+    &.reglages .section-side {
+        display: block;
+    }
+
     .section-main {
         flex: 1;
         min-width: 0;
@@ -2036,23 +2118,6 @@ $minimap-size-narrow: 110px;
         flex-wrap: wrap;
         gap: 6px;
         margin-top: 6px;
-    }
-
-    .section-export {
-        margin-top: 12px;
-    }
-
-    // Exports : quatre boutons de même largeur, deux par ligne.
-    .section-export-buttons {
-        display: grid;
-        grid-template-columns: repeat(2, 1fr);
-        gap: 6px;
-
-        .tool-btn {
-            padding: 4px 6px;
-            overflow: hidden;
-            text-overflow: ellipsis;
-        }
     }
 
     .section-results {
@@ -2085,27 +2150,23 @@ $minimap-size-narrow: 110px;
     }
 }
 
-// Petit écran : le profil au-dessus, les réglages en dessous, le tout défile.
+// Petit écran : « Réglages » est une page de la feuille, à la place du
+// profil.
 @media (max-width: 720px) {
     #sectionPanel.section-dock {
-        height: 62vh;
-
-        .section-body {
-            flex-direction: column;
-            overflow-y: auto;
-        }
-
-        .section-main {
-            flex: none;
-            height: 300px;
+        &.reglages .section-main {
+            display: none;
         }
 
         .section-side {
+            flex: 1;
             width: auto;
-            overflow: visible;
+            padding-left: 0;
+            border-left: none;
         }
     }
 }
+
 
 .section-profile-wrap {
     position: relative;
@@ -2269,6 +2330,31 @@ $minimap-size-narrow: 110px;
             order: 3;
             flex: 1 1 100%;
             margin: 0;
+        }
+
+        // Barre du profil sur une ligne : l'exagération sans son étiquette
+        // (gardée dans la bulle).
+        .section-bar-label {
+            display: none;
+        }
+
+        // Garder, Nouvelle coupe et les exports sur leur propre ligne, qui
+        // passe à la suivante plutôt que de sortir de l'écran.
+        .section-head .tool-header-actions {
+            flex: 1 1 100%;
+            justify-content: flex-start;
+            margin-left: 0;
+        }
+
+        // Exports : le nom du format seul (DXF, PDF, PNG, CSV), le nom long
+        // reste dans la bulle et pour les lecteurs d'écran.
+        .section-export .tool-btn {
+            font-size: 0;
+
+            &::after {
+                content: attr(data-court);
+                font-size: 12px;
+            }
         }
     }
 
@@ -4141,6 +4227,20 @@ $phone-bar: 64px;
         &.empty,
         &:empty {
             display: none;
+        }
+    }
+
+    // Lot D : Surface, Planéité, Cubature lisent la même zone.
+    .tool-shell-tabs {
+        flex: none;
+        margin: 0 16px 10px;
+
+        &.hidden {
+            display: none;
+        }
+
+        .tool-seg-btn {
+            padding: 6px 2px;
         }
     }
 

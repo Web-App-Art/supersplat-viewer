@@ -9,7 +9,11 @@
 //   façade est une arête nette) ;
 //   dalle intérieure avec un creux de 18 mm et une bosse de 8 mm ;
 //   séjour (pièce ouest, x de −4,00 à −0,54) sous un plafond plat à 2,50 m ;
-//   tas de gravier dehors, table dans la pièce est.
+//   tas de gravier dehors, table dans la pièce est ;
+//   lot D : terrasse en bois de 6,00 × 2,60 m (15,60 m²) au sud, posée à
+//   15 cm au-dessus du trottoir, percée d'une trappe de 1,00 × 1,00 m ;
+//   tas de gravier de 3,78 m³ au-dessus du terrain, sans terrain dessous
+//   (un relevé ne voit jamais sous un tas).
 //
 // Usage : node scripts/scene-essai.mjs [dossier]   (défaut public/essai/maison)
 // Écrit scene.ply, settings.json (vue de dehors) et sejour.json (vue depuis
@@ -62,11 +66,28 @@ const grid = (u0, u1, v0, v1, d, visit) => {
 const W = 8.0, D = 6.0, H = 2.6, T = 0.25, d = 0.035;
 const ground = (u, v) => -0.05 + 0.03 * u + 0.02 * Math.sin(v * 0.6);
 
+// Terrasse (lot D) : x de −6,00 à 0,00, z de 4,25 à 6,85, dessus à 0,15 ;
+// trappe de x −3,00 à −2,00, z 5,00 à 6,00.
+const DECK = { x0: -6.0, x1: 0.0, z0: 4.25, z1: 6.85, y: 0.15 };
+const HOLE = { x0: -3.0, x1: -2.0, z0: 5.0, z1: 6.0 };
+const inDeck = (u, v) => u > DECK.x0 && u < DECK.x1 && v > DECK.z0 && v < DECK.z1;
+const inHole = (u, v) => u > HOLE.x0 && u < HOLE.x1 && v > HOLE.z0 && v < HOLE.z1;
+
+// Tas de gravier (lot D : déplacé loin du trottoir) : gaussienne de 1,10 m
+// de haut, σ = 0,75 m, coupée sous 3 cm. Volume au-dessus du terrain :
+// 2π σ² (1,10 − 0,03) = 3,78 m³.
+const HEAP = { x: 7.2, z: 6.0, h: 1.1, s: 0.75, min: 0.03 };
+const heap = (u, v) => {
+    const h = HEAP.h * Math.exp(-((u - HEAP.x) ** 2 + (v - HEAP.z) ** 2) / (2 * HEAP.s ** 2));
+    return h > HEAP.min ? h : 0;
+};
+
 // Terrain en pente douce, hors emprise de la maison et du trottoir, et
 // allée de gravier.
 const SIDEWALK = 1.0;
 grid(-11, 11, -9, 9, 0.07, (u, v) => {
     if (Math.abs(u) < W / 2 + T + SIDEWALK && Math.abs(v) < D / 2 + T + SIDEWALK) return;
+    if (heap(u, v) > 0 || (inDeck(u, v) && !inHole(u, v))) return;
     const path = Math.abs(u - 1.0) < 0.9 && v > 3.2;
     const c = path ? [0.62, 0.6, 0.56] : [0.33 + 0.05 * Math.sin(u * 1.3 + v), 0.45 + 0.06 * Math.cos(v * 0.9), 0.22];
     add(u, ground(u, v), v, [0, 1, 0], c, 0.07);
@@ -149,15 +170,40 @@ for (const [sx, nx] of [[W / 2 + T, 1], [-W / 2 - T, -1]]) {
 const CEILING = 2.5;
 grid(-W / 2, -0.54, -D / 2, D / 2, d, (u, v) => add(u, CEILING, v, [0, -1, 0], [0.95, 0.95, 0.94], d));
 
-// Tas de gravier dehors, centré en (6,5 ; 5).
-grid(4.6, 8.4, 3.1, 6.9, 0.04, (u, v) => {
-    const h = 1.1 * Math.exp(-((u - 6.5) ** 2 + (v - 5.0) ** 2) / (2 * 0.75 ** 2));
-    if (h <= 0.03) return;
-    const dhx = -(u - 6.5) / 0.75 ** 2 * h;
-    const dhz = -(v - 5.0) / 0.75 ** 2 * h;
+// Tas de gravier dehors, posé sur le terrain.
+grid(HEAP.x - 2.1, HEAP.x + 2.1, HEAP.z - 2.1, HEAP.z + 2.1, 0.04, (u, v) => {
+    const h = heap(u, v);
+    if (h <= 0) return;
+    const dhx = -(u - HEAP.x) / HEAP.s ** 2 * h;
+    const dhz = -(v - HEAP.z) / HEAP.s ** 2 * h;
     const l = Math.hypot(dhx, 1, dhz);
     add(u, ground(u, v) + h, v, [-dhx / l, 1 / l, -dhz / l], [0.58, 0.56, 0.52], 0.04);
 });
+
+// Terrasse : lames de bois, chants jusqu'au terrain (ou au trottoir), et
+// trappe ouverte sur le terrain.
+grid(DECK.x0, DECK.x1, DECK.z0, DECK.z1, 0.03, (u, v) => {
+    if (inHole(u, v)) return;
+    const lame = ((u * 100) % 15 + 15) % 15 < 0.8;
+    add(u, DECK.y, v, [0, 1, 0], lame ? [0.38, 0.27, 0.18] : [0.6, 0.44, 0.3], 0.03);
+});
+const chant = (a0, a1, along, pos, n, bottom) => {
+    grid(a0, a1, 0, 1, 0.03, (a, t) => {
+        const yb = bottom(a);
+        const y = yb + t * (DECK.y - yb);
+        if (along === 'x') add(a, y, pos, n, [0.52, 0.38, 0.26], 0.03);
+        else add(pos, y, a, n, [0.52, 0.38, 0.26], 0.03);
+    });
+};
+const sideBottom = (u, v) => (Math.abs(u) <= W / 2 + T + SIDEWALK && Math.abs(v) <= D / 2 + T + SIDEWALK ? 0 : ground(u, v));
+chant(DECK.x0, DECK.x1, 'x', DECK.z0, [0, 0, -1], u => sideBottom(u, DECK.z0));
+chant(DECK.x0, DECK.x1, 'x', DECK.z1, [0, 0, 1], u => ground(u, DECK.z1));
+chant(DECK.z0, DECK.z1, 'z', DECK.x0, [-1, 0, 0], v => ground(DECK.x0, v));
+chant(DECK.z0, DECK.z1, 'z', DECK.x1, [1, 0, 0], v => sideBottom(DECK.x1, v));
+chant(HOLE.x0, HOLE.x1, 'x', HOLE.z0, [0, 0, 1], u => ground(u, HOLE.z0));
+chant(HOLE.x0, HOLE.x1, 'x', HOLE.z1, [0, 0, -1], u => ground(u, HOLE.z1));
+chant(HOLE.z0, HOLE.z1, 'z', HOLE.x0, [1, 0, 0], v => ground(HOLE.x0, v));
+chant(HOLE.z0, HOLE.z1, 'z', HOLE.x1, [-1, 0, 0], v => ground(HOLE.x1, v));
 
 // Table dans la pièce est : plateau à 75 cm et quatre pieds.
 grid(1.2, 2.8, -2.0, -1.1, 0.03, (u, v) => add(u, 0.75, v, [0, 1, 0], [0.45, 0.3, 0.18], 0.03));
@@ -215,4 +261,9 @@ writeFileSync(join(out, 'settings.json'), settings({ position: [9.5, 5.5, 11.5],
 // Depuis le séjour, dans l'angle nord-est, vers le sud-ouest : sol, plafond,
 // mur ouest, mur sud et sa fenêtre.
 writeFileSync(join(out, 'sejour.json'), settings({ position: [-1.0, 1.6, -2.4], target: [-3.2, 1.0, 1.6], fov: 75 }));
+// Lot D : la terrasse vue d'au-dessus, et le tas sous trois angles.
+writeFileSync(join(out, 'terrasse.json'), settings({ position: [-3.0, 7.5, 12.0], target: [-3.0, 0.0, 5.55], fov: 55 }));
+writeFileSync(join(out, 'tas-1.json'), settings({ position: [7.2, 7.5, 12.5], target: [7.2, 0.3, 6.0], fov: 55 }));
+writeFileSync(join(out, 'tas-2.json'), settings({ position: [13.0, 7.0, 6.5], target: [7.2, 0.3, 6.0], fov: 55 }));
+writeFileSync(join(out, 'tas-3.json'), settings({ position: [3.0, 8.0, 11.5], target: [7.2, 0.3, 6.0], fov: 55 }));
 console.log(`${n} splats, ${(data.byteLength / 1e6).toFixed(1)} Mo -> ${out}/scene.ply`);

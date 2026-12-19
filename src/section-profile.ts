@@ -515,6 +515,9 @@ export interface ProfileViewCallbacks {
     measureLabel: (m: ProfileMeasure) => string;
     // Clic sur le profil, avant la mesure : true s'il est pris (pose de la règle).
     onPick?: (p: ProfilePoint) => boolean;
+    // Faux : un clic ne pose pas de point de mesure (bouton « Mesurer sur le
+    // profil » éteint, lot D). Absent : toujours.
+    canMeasure?: () => boolean;
 }
 
 // Au-delà de ce déplacement (px), un appui est un glissé et non un clic.
@@ -769,6 +772,7 @@ export class ProfileView {
             this.draw();
             return;
         }
+        if (this.callbacks.canMeasure && !this.callbacks.canMeasure()) return;
         this.measure = this.measure && !this.measure.p2 ? { p1: this.measure.p1, p2: p } : { p1: p, p2: null };
         this.callbacks.onMeasure(this.measure);
         this.draw();

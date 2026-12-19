@@ -5,7 +5,7 @@ import { encoderLien, lireCarnetTexte, sommetsDe, titreDe, valeurPrincipale } fr
 import type { Releve, Triple } from './releves-model';
 import { planchesDesCoupes } from './releves-router';
 import { natureCle, valeurTexte, vueCourante } from './releves-ui';
-import { area, len, num } from './unit-setting';
+import { area, len, num, vol } from './unit-setting';
 import { formatCoordsInline } from '../coordinates';
 import { DxfWriter } from '../dxf';
 import { getLocale } from '../localization';
@@ -47,6 +47,7 @@ const detail = (global: Global, r: Releve): string => {
             if (r.lecture === 'cubature') {
                 if (k.couverture !== undefined) out.push(say('releves.detail.coverage', { v: num(k.couverture * 100, 0) }));
                 if (k.hauteurMax !== undefined) out.push(say('releves.detail.max-height', { v: len(k.hauteurMax) }));
+                if (k.dessous) out.push(say('releves.detail.below', { v: vol(k.dessous) }));
             }
             if (r.ouvertures.length) out.push(say('releves.detail.holes', { n: r.ouvertures.length }));
             break;
