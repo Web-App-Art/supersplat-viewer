@@ -154,6 +154,26 @@ export class DxfWriter implements DrawingTarget {
         this.entities.push(body);
     }
 
+    // ARTLIGHT (lot C) : segment en 3D (mesures du carnet de relevés).
+    line3d(layer: string, a: [number, number, number], b: [number, number, number]) {
+        this.entities.push(this.head('LINE', layer, this.model) + tags(100, 'AcDbLine') + xyz(a[0], a[1], a[2]) + xyz(b[0], b[1], b[2], 11));
+    }
+
+    // ARTLIGHT (lot C) : polyligne 3D (POLYLINE, drapeau 8), ses sommets
+    // (VERTEX, drapeau 32) et sa fin (SEQEND). Zones et chaînes du carnet.
+    polyline3d(layer: string, pts: [number, number, number][], closed = false) {
+        if (pts.length < 2) return;
+        const polyHandle = hex(this.nextHandle);
+        let body = this.head('POLYLINE', layer, this.model) +
+            tags(100, 'AcDb3dPolyline', 66, 1) + xyz(0, 0, 0) + tags(70, closed ? 9 : 8);
+        for (const p of pts) {
+            body += this.head('VERTEX', layer, polyHandle) + tags(100, 'AcDbVertex', 100, 'AcDb3dPolylineVertex') +
+                xyz(p[0], p[1], p[2]) + tags(70, 32);
+        }
+        body += this.head('SEQEND', layer, polyHandle);
+        this.entities.push(body);
+    }
+
     circle(layer: string, c: Vec2, r: number, z = 0) {
         this.entities.push(this.head('CIRCLE', layer, this.model) + tags(100, 'AcDbCircle') + xyz(c[0], c[1], z) + tags(40, num(r)));
     }

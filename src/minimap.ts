@@ -37,6 +37,11 @@ import type { Portals } from './portals';
 import { resolveScene } from './project';
 import type { Portal, ProjectContext, SceneMap, SceneMapLevel, VolumePrism } from './project';
 import { isToolActive } from './tool-utils';
+import { getToolContext } from './tools/context';
+import { centreDe, sommetsDe, titreDe } from './tools/releves-model';
+import type { Releve } from './tools/releves-model';
+import { ouvrirReleve } from './tools/releves-router';
+import { valeurTexte } from './tools/releves-ui';
 import type { Global } from './types';
 
 type Background = 'photo' | 'mixed' | 'walls';
@@ -122,6 +127,14 @@ const COLORS = {
 };
 
 // Couleur du disque par sorte de repère ; le visiteur reste en jaune.
+// ARTLIGHT (outils v2, lot C) : relevés du carnet, mêmes couleurs que dans
+// la scène (src/tools/overlay.ts).
+const RELEVE_COLORS = {
+    mine: { line: 'rgba(190, 242, 100, 0.95)', fill: 'rgba(190, 242, 100, 0.16)' },
+    other: { line: 'rgba(45, 212, 191, 0.95)', fill: 'rgba(45, 212, 191, 0.16)' },
+    selected: { line: '#ffffff', fill: 'rgba(255, 255, 255, 0.18)' }
+};
+
 const PIN_COLORS: Record<PinKind, string> = {
     portal: COLORS.accent,
     annotation: '#e5e5e5',
@@ -284,6 +297,9 @@ class MiniMap {
     private targets: Target[] = [];
 
     private hover: Target | null = null;
+
+    // ARTLIGHT (outils v2, lot C) : abonné au carnet de relevés.
+    private relevesSuivis = false;
 
     /**
      * Mini-carte de la scène active, ou null si elle n'a pas de bloc « map ».
@@ -999,8 +1015,11 @@ class MiniMap {
         const index = this.levels.indexOf(level);
         if (whole) {
             this.targets = [];
+            // relevés sous les repères : un repère l'emporte au clic
+            this.drawReleves(ctx, index, toX, toY, true);
             this.drawPins(ctx, level, index, view, toX, toY, w, h);
         } else if (!this.narrow.matches) {
+            this.drawReleves(ctx, index, toX, toY, false);
             this.drawDots(ctx, index, toX, toY);
         }
 
@@ -1021,6 +1040,114 @@ class MiniMap {
         } else if (this.levels.length > 1) {
             this.drawLabel(ctx, level.name ?? level.id, w, h);
         }
+    }
+
+    // ── Relevés du carnet (outils v2, lot C) ──
+
+    // Relevés affichés (œil ouvert) du niveau : celui que donne leur centre,
+    // comme pour un repère. Sans carnet (outils absents), aucun.
+    private relevesDuNiveau(index: number): { releves: Releve[]; selected: string | null } {
+        let store;
+        try {
+            store = getToolContext().releves;
+        } catch {
+            return { releves: [], selected: null };
+        }
+        if (!this.relevesSuivis) {
+            this.relevesSuivis = true;
+            store.on(() => {
+                this.dirty = true;
+            });
+        }
+        const releves = store.all().filter(r => r.visible && this.pinLevel(centreDe(r)) === index);
+        return { releves, selected: store.selectedId };
+    }
+
+    // Tracé de chaque relevé vu de dessus ; dans la vue agrandie, sa
+    // référence, qui rouvre le relevé au clic.
+    private drawReleves(ctx: CanvasRenderingContext2D, index: number, toX: (e: number) => number, toY: (n: number) => number, whole: boolean) {
+        const { releves, selected } = this.relevesDuNiveau(index);
+        if (!releves.length) return;
+        // le relevé choisi se dessine en dernier, au-dessus des autres
+        releves.sort((a, b) => Number(a.id === selected) - Number(b.id === selected));
+        ctx.save();
+        for (const r of releves) {
+            const colors = r.id === selected ? RELEVE_COLORS.selected : r.origine === 'visiteur' ? RELEVE_COLORS.mine : RELEVE_COLORS.other;
+            const pts = sommetsDe(r).map(p => ({ x: toX(-p[0]), y: toY(p[2]) }));
+            const closed = r.type === 'zone' || (r.type === 'coupe' && pts.length > 2);
+            ctx.lineWidth = r.id === selected ? (whole ? 3 : 2) : (whole ? 2 : 1.5);
+            ctx.strokeStyle = colors.line;
+            ctx.setLineDash(r.type === 'coupe' ? [8, 3, 2, 3] : []);
+            const ecart = pts.length < 2 ? 0 : Math.max(...pts.map(p => Math.hypot(p.x - pts[0].x, p.y - pts[0].y)));
+            if (r.type === 'point' || ecart < 2) {
+                // un point, ou un trait vertical vu d'en haut : un losange
+                const c = pts[0];
+                const s = whole ? 5 : 3;
+                ctx.setLineDash([]);
+                ctx.beginPath();
+                ctx.moveTo(c.x, c.y - s);
+                ctx.lineTo(c.x + s, c.y);
+                ctx.lineTo(c.x, c.y + s);
+                ctx.lineTo(c.x - s, c.y);
+                ctx.closePath();
+                ctx.fillStyle = colors.line;
+                ctx.fill();
+                ctx.lineWidth = 1;
+                ctx.strokeStyle = 'rgba(0, 0, 0, 0.7)';
+                ctx.stroke();
+            } else {
+                ctx.beginPath();
+                pts.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+                if (closed) {
+                    ctx.closePath();
+                    ctx.fillStyle = colors.fill;
+                    ctx.fill();
+                }
+                ctx.stroke();
+            }
+        }
+        if (!whole) {
+            ctx.restore();
+            return;
+        }
+
+        // Références au centre de chaque tracé (à côté d'un point), après
+        // tous les tracés ; une étiquette qui en chevaucherait une autre
+        // descend d'un cran.
+        ctx.setLineDash([]);
+        ctx.font = '600 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        const boxes: { x0: number, y0: number, x1: number, y1: number }[] = [];
+        for (const r of releves) {
+            const colors = r.id === selected ? RELEVE_COLORS.selected : r.origine === 'visiteur' ? RELEVE_COLORS.mine : RELEVE_COLORS.other;
+            const c = centreDe(r);
+            const tw = ctx.measureText(r.ref).width + 10;
+            const x = toX(-c[0]) + (r.type === 'point' ? 8 + tw / 2 : 0);
+            const libre = (yy: number) => !boxes.some(q => q.x0 < x + tw / 2 && x - tw / 2 < q.x1 && q.y0 < yy + 9 && yy - 9 < q.y1);
+            let y = toY(c[2]);
+            for (let i = 0; i < 4 && !libre(y); i++) y += 20;
+            boxes.push({ x0: x - tw / 2, y0: y - 9, x1: x + tw / 2, y1: y + 9 });
+            ctx.fillStyle = 'rgba(9, 9, 11, 0.85)';
+            ctx.beginPath();
+            ctx.roundRect(x - tw / 2, y - 9, tw, 18, 9);
+            ctx.fill();
+            ctx.lineWidth = 1;
+            ctx.strokeStyle = colors.line;
+            ctx.stroke();
+            ctx.fillStyle = COLORS.text;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(r.ref, x, y + 0.5);
+            const value = valeurTexte(r);
+            this.targets.push({
+                x,
+                y,
+                r: Math.max(9, tw / 2),
+                title: value ? `${titreDe(r)} · ${value}` : titreDe(r),
+                act: () => ouvrirReleve(r),
+                close: true
+            });
+        }
+        ctx.restore();
     }
 
     // ── Repères (lot 4) ──
@@ -1209,38 +1336,64 @@ class MiniMap {
     }
 
     private drawVisitor(ctx: CanvasRenderingContext2D, px: number, py: number, w: number, h: number, radius: number) {
-        // Hors du cadre (caméra en orbite loin du bâtiment) : le point reste
-        // au bord, évidé, dans la bonne direction.
         const margin = 7;
         const inside = px >= margin && px <= w - margin && py >= margin && py <= h - margin;
-        const x = Math.min(w - margin, Math.max(margin, px));
-        const y = Math.min(h - margin, Math.max(margin, py));
 
-        if (inside) {
-            const half = Math.min(this.pose.fov, 170) * Math.PI / 360;
-            // Cap mesuré depuis le nord, dans le sens horaire ; à l'écran le
-            // nord est vers le haut (−y).
-            const a = this.pose.heading - Math.PI / 2;
-            const cone = ctx.createRadialGradient(x, y, 0, x, y, radius);
-            cone.addColorStop(0, 'rgba(250, 204, 21, 0.85)');
-            cone.addColorStop(1, 'rgba(250, 204, 21, 0.2)');
-            ctx.fillStyle = cone;
+        if (!inside) {
+            // ARTLIGHT (outils v2, lot C) : hors du cadre (caméra en orbite
+            // loin du bâtiment), une flèche sur le bord, dans la direction où
+            // se trouve le visiteur, au lieu d'un point collé dans un coin.
+            const cx = w / 2;
+            const cy = h / 2;
+            const dx = px - cx;
+            const dy = py - cy;
+            const t = Math.min(Math.abs(dx) > 1e-6 ? (cx - margin - 2) / Math.abs(dx) : Infinity, Math.abs(dy) > 1e-6 ? (cy - margin - 2) / Math.abs(dy) : Infinity);
+            if (!Number.isFinite(t)) return;
+            const x = cx + dx * t;
+            const y = cy + dy * t;
+            ctx.save();
+            ctx.translate(x, y);
+            ctx.rotate(Math.atan2(dy, dx));
             ctx.beginPath();
-            ctx.moveTo(x, y);
-            ctx.arc(x, y, radius, a - half, a + half);
+            ctx.moveTo(7, 0);
+            ctx.lineTo(-5, -6);
+            ctx.lineTo(-2, 0);
+            ctx.lineTo(-5, 6);
             ctx.closePath();
+            ctx.fillStyle = COLORS.visitor;
             ctx.fill();
-            // bords du champ, lisibles sur un parquet clair comme sur le noir
-            ctx.strokeStyle = 'rgba(0, 0, 0, 0.6)';
             ctx.lineWidth = 1.5;
+            ctx.strokeStyle = 'rgba(0, 0, 0, 0.7)';
             ctx.stroke();
+            ctx.restore();
+            return;
         }
+
+        const x = px;
+        const y = py;
+        const half = Math.min(this.pose.fov, 170) * Math.PI / 360;
+        // Cap mesuré depuis le nord, dans le sens horaire ; à l'écran le
+        // nord est vers le haut (−y).
+        const a = this.pose.heading - Math.PI / 2;
+        const cone = ctx.createRadialGradient(x, y, 0, x, y, radius);
+        cone.addColorStop(0, 'rgba(250, 204, 21, 0.85)');
+        cone.addColorStop(1, 'rgba(250, 204, 21, 0.2)');
+        ctx.fillStyle = cone;
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.arc(x, y, radius, a - half, a + half);
+        ctx.closePath();
+        ctx.fill();
+        // bords du champ, lisibles sur un parquet clair comme sur le noir
+        ctx.strokeStyle = 'rgba(0, 0, 0, 0.6)';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
 
         ctx.beginPath();
         ctx.arc(x, y, 5, 0, Math.PI * 2);
         ctx.lineWidth = 2;
-        ctx.strokeStyle = inside ? '#fff' : COLORS.visitor;
-        ctx.fillStyle = inside ? COLORS.visitor : 'rgba(0, 0, 0, 0.4)';
+        ctx.strokeStyle = '#fff';
+        ctx.fillStyle = COLORS.visitor;
         ctx.fill();
         ctx.stroke();
     }

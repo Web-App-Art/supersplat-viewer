@@ -4,6 +4,10 @@ import { ToolPointerHandler } from './tool-pointer-handler';
 import { worldToScreen, drawEdgeLabel, ACCENT_COLOR, accentRgba } from './tool-utils';
 import { getToolContext } from './tools/context';
 import type { ToolContext } from './tools/context';
+import { setEditingReleve } from './tools/overlay';
+import type { ReleveZone } from './tools/releves-model';
+import { enregistrerOuverture } from './tools/releves-router';
+import { allerAuReleve, toTriple, toVec3, valeurTexte, vueCourante } from './tools/releves-ui';
 import { addList, addNote, addRow, addSectionTitle, addUnitField } from './tools/shell-dom';
 import { area as fmtArea, count, len, onLengthUnitChange } from './tools/unit-setting';
 import type { Global } from './types';
@@ -12,30 +16,25 @@ import type { Global } from './types';
 //
 // - On clique les coins ; un clic sur le premier ferme le contour.
 // - Clic droit court : retire le dernier coin ; Échap : abandonne le contour.
-// - Contour fermé : les coins se glissent ; un clic à côté garde la surface
-//   dans « Surfaces de cette visite » et commence la suivante.
+// - Contour fermé : les coins se glissent ; un clic à côté commence la
+//   suivante. Lot C : un contour fermé est un relevé du carnet (S1, S2…),
+//   écrit dès qu'il est fermé et suivi à chaque correction.
 // - Fermer l'outil ne perd rien ; Ctrl+Z défait chaque geste.
 
 type AreaMeasureState = 'idle' | 'placing' | 'closed';
 
 type V3 = [number, number, number];
 
-type KeptArea = { n: number; points: Vec3[] };
-
 type Snapshot = {
     state: AreaMeasureState;
     points: V3[];
-    kept: { n: number, points: V3[] }[];
-    next: number;
+    id: string | null;
 };
 
 const OWNER = 'areaMeasureMode';
 
 const CLOSE_RADIUS_SQ_MOUSE = 400;
 const CLOSE_RADIUS_SQ_TOUCH = 484;
-
-const KEPT_FILL = 'rgba(132, 204, 22, 0.08)';
-const KEPT_STROKE = 'rgba(190, 242, 100, 0.75)';
 
 const toArr = (v: Vec3): V3 => [v.x, v.y, v.z];
 const toVec = (a: V3) => new Vec3(a[0], a[1], a[2]);
@@ -49,9 +48,8 @@ class AreaMeasureTool {
 
     private currentPoints: Vec3[] = [];
 
-    private kept: KeptArea[] = [];
-
-    private next = 1;
+    // Relevé du carnet qui porte le contour fermé.
+    private releveId: string | null = null;
 
     private overlay: HTMLDivElement | null = null;
 
@@ -68,6 +66,7 @@ class AreaMeasureTool {
     private offUnit: (() => void) | null = null;
 
     constructor(global: Global) {
+        enregistrerOuverture(OWNER, r => r.type === 'zone' && this.openReleve(r));
         this.global = global;
         this.pointerHandler = new ToolPointerHandler(global, {
             owner: OWNER,
@@ -125,6 +124,8 @@ class AreaMeasureTool {
         this.offUnit?.();
         this.offUnit = null;
 
+        this.sync();
+        setEditingReleve(OWNER, null);
         this.pointerHandler.deactivate();
         this.ctx.shell.close(OWNER);
         this.ctx.hint.clear(OWNER);
@@ -136,7 +137,7 @@ class AreaMeasureTool {
         }
 
         this.drawCanvas = null;
-        // Le contour et la liste restent : ils reviennent à la réouverture.
+        // Le contour en cours reste : il revient à la réouverture.
     }
 
     destroy() {
@@ -166,8 +167,9 @@ class AreaMeasureTool {
                 this.pointerHandler.selectedIndex = -1;
                 return;
             }
-            // Surface gardée, la suivante commence.
-            this.keepCurrent();
+            // La surface reste dans le carnet, la suivante commence.
+            this.sync();
+            this.releveId = null;
             this.currentPoints = [pos.clone()];
             this.state = 'placing';
         } else if (this.state === 'placing') {
@@ -203,12 +205,50 @@ class AreaMeasureTool {
         this.refresh();
     }
 
-    private keepCurrent() {
+    // ── Carnet ──
+
+    // Écrit le contour fermé dans le carnet (ou l'y met à jour). Un contour
+    // dont le relevé a été effacé ailleurs est lâché.
+    private sync() {
+        const store = this.ctx.releves;
+        if (this.releveId && !store.isMine(this.releveId)) {
+            this.releveId = null;
+            this.currentPoints = [];
+            this.state = 'idle';
+            this.pointerHandler.reset();
+            return;
+        }
         if (this.state !== 'closed' || this.currentPoints.length < 3) return;
-        this.kept.push({ n: this.next++, points: this.currentPoints.map(p => p.clone()) });
+        const points = this.currentPoints.map(toTriple);
+        const old = store.get(this.releveId);
+        const centre = points.reduce<V3>((c, p) => [c[0] + p[0] / points.length, c[1] + p[1] / points.length, c[2] + p[2] / points.length], [0, 0, 0]);
+        const r = store.upsert({
+            id: this.releveId ?? undefined,
+            type: 'zone',
+            lecture: 'surface',
+            points,
+            ouvertures: [],
+            resultats: { aire: this.calculateArea(this.currentPoints), perimetre: this.perimeter(this.currentPoints, true) },
+            vue: old?.vue ?? vueCourante(this.global, centre)
+        });
+        this.releveId = r.id;
     }
 
+    // Rouvre une surface du carnet pour la corriger.
+    openReleve(r: ReleveZone) {
+        this.sync();
+        this.releveId = r.id;
+        this.currentPoints = r.points.map(toVec3);
+        this.state = 'closed';
+        this.pointerHandler.reset();
+        this.refresh();
+    }
+
+    // Abandonne le contour ; une surface fermée (« Effacer ») quitte le
+    // carnet.
     private abandon() {
+        if (this.releveId) this.ctx.releves.remove(this.releveId);
+        this.releveId = null;
         this.currentPoints = [];
         this.state = 'idle';
         this.pointerHandler.reset();
@@ -220,9 +260,9 @@ class AreaMeasureTool {
         if (done) this.offerUndo();
     }
 
-    private deleteKept(n: number) {
+    private deleteKept(id: string) {
         const done = this.pointerHandler.track(this.ctx.say('history.area-cleared'), () => {
-            this.kept = this.kept.filter(k => k.n !== n);
+            this.ctx.releves.remove(id);
             this.refresh();
         });
         if (done) this.offerUndo();
@@ -245,19 +285,18 @@ class AreaMeasureTool {
     // ── Historique ──
 
     private snapshot(): Snapshot {
+        this.sync();
         return {
             state: this.state,
             points: this.currentPoints.map(toArr),
-            kept: this.kept.map(k => ({ n: k.n, points: k.points.map(toArr) })),
-            next: this.next
+            id: this.releveId
         };
     }
 
     private restore(s: Snapshot) {
         this.state = s.state;
         this.currentPoints = s.points.map(toVec);
-        this.kept = s.kept.map(k => ({ n: k.n, points: k.points.map(toVec) }));
-        this.next = s.next;
+        this.releveId = s.id;
         this.pointerHandler.reset();
         this.refresh();
     }
@@ -266,6 +305,7 @@ class AreaMeasureTool {
 
     private refresh() {
         this.global.app.renderNextFrame = true;
+        this.sync();
         if (!this.active) return;
         this.updateHint();
         this.buildPanel();
@@ -306,12 +346,19 @@ class AreaMeasureTool {
 
         addUnitField(body);
 
-        if (this.kept.length) {
-            addSectionTitle(body, ctx.say('area.kept', { n: this.kept.length }));
-            addList(body, [...this.kept].reverse().map(k => ({
-                name: `S${k.n}`,
-                value: fmtArea(this.calculateArea(k.points)),
-                onDelete: () => this.deleteKept(k.n)
+        const kept = ctx.releves.mine().filter((r): r is ReleveZone => r.type === 'zone' && r.lecture === 'surface');
+        if (kept.length) {
+            addSectionTitle(body, ctx.say('area.kept', { n: kept.length }));
+            addList(body, [...kept].reverse().map(r => ({
+                name: r.nom ? `${r.ref} · ${r.nom}` : r.ref,
+                value: valeurTexte(r),
+                selected: r.id === this.releveId,
+                onSelect: r.id === this.releveId ? undefined : () => {
+                    allerAuReleve(this.global, r);
+                    this.ctx.releves.select(r.id);
+                    this.openReleve(r);
+                },
+                onDelete: () => this.deleteKept(r.id)
             })));
             addNote(body, ctx.say('area.kept-note'));
         }
@@ -374,32 +421,13 @@ class AreaMeasureTool {
         ctx.clearRect(0, 0, this.drawCanvas.width, this.drawCanvas.height);
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-        for (const k of this.kept) this.drawKept(ctx, k);
+        // Les surfaces gardées sont dessinées par le calque des relevés ;
+        // celle qu'on corrige ici, par l'outil.
+        setEditingReleve(OWNER, this.releveId);
 
         if (this.currentPoints.length > 0) {
             this.drawPolygon(ctx, this.currentPoints, this.state === 'closed');
         }
-    }
-
-    private drawKept(ctx: CanvasRenderingContext2D, k: KeptArea) {
-        const screen = k.points.map(p => worldToScreen(this.global.camera, p));
-        if (screen.some(sp => sp.behind)) return;
-        ctx.beginPath();
-        screen.forEach((sp, i) => (i ? ctx.lineTo(sp.x, sp.y) : ctx.moveTo(sp.x, sp.y)));
-        ctx.closePath();
-        ctx.fillStyle = KEPT_FILL;
-        ctx.fill();
-        ctx.strokeStyle = KEPT_STROKE;
-        ctx.lineWidth = 1.5;
-        ctx.setLineDash([6, 4]);
-        ctx.stroke();
-        ctx.setLineDash([]);
-        let cx = 0, cy = 0;
-        for (const sp of screen) {
-            cx += sp.x;
-            cy += sp.y;
-        }
-        this.drawTag(ctx, `S${k.n} · ${fmtArea(this.calculateArea(k.points))}`, cx / screen.length, cy / screen.length, 12);
     }
 
     private drawTag(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, size: number) {

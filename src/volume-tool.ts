@@ -4,9 +4,12 @@ import { SplatBoxHighlight } from './splat-highlight';
 import { ToolPointerHandler } from './tool-pointer-handler';
 import { worldToScreen, drawEdgeLabel, getSplatCenters, ACCENT_COLOR, accentRgba } from './tool-utils';
 import { getToolContext } from './tools/context';
-import type { ToolContext } from './tools/context';
-import { snapshotCommand } from './tools/history';
-import { addDetails, addNote, addRow, addUnitField, el } from './tools/shell-dom';
+import type { Capture, ToolContext } from './tools/context';
+import { setEditingReleve } from './tools/overlay';
+import type { ReleveZone } from './tools/releves-model';
+import { enregistrerOuverture } from './tools/releves-router';
+import { allerAuReleve, valeurTexte, vueCourante } from './tools/releves-ui';
+import { addDetails, addList, addNote, addRow, addSectionTitle, addUnitField, el } from './tools/shell-dom';
 import { count, len, num, onLengthUnitChange, vol } from './tools/unit-setting';
 import type { Global } from './types';
 
@@ -26,6 +29,7 @@ type Snapshot = {
     center: V3;
     halfExtents: V3;
     yaw: number;
+    id: string | null;
 };
 
 const OWNER = 'volumeMeasureMode';
@@ -99,7 +103,10 @@ class VolumeTool {
 
     private yawInput: HTMLInputElement | null = null;
 
-    private yawBefore: Snapshot | null = null;
+    private yawBefore: Capture<Snapshot> | null = null;
+
+    // Relevé du carnet que la boîte posée représente (lot C).
+    private releveId: string | null = null;
 
     private lowDensityHint: HTMLElement | null = null;
 
@@ -117,6 +124,7 @@ class VolumeTool {
     private updateHandler: ((dt: number) => void) | null = null;
 
     constructor(global: Global) {
+        enregistrerOuverture(OWNER, r => r.type === 'zone' && this.openReleve(r));
         this.global = global;
         this.highlight = new SplatBoxHighlight(global);
         for (let i = 0; i <= CENTER_HANDLE; i++) {
@@ -188,6 +196,8 @@ class VolumeTool {
         this.removePanel();
         this.ctx.hint.clear(OWNER);
         this.highlight.clear();
+        this.sync();
+        setEditingReleve(OWNER, null);
 
         if (this.overlay) {
             this.overlay.remove();
@@ -217,6 +227,7 @@ class VolumeTool {
         this.halfExtents.set(DEFAULT_SIZE / 2, DEFAULT_SIZE / 2, DEFAULT_SIZE / 2);
         this.center.set(pos.x, pos.y + DEFAULT_SIZE / 2, pos.z);
         this.state = 'placed';
+        this.releveId = null;
 
         this.updateAxes();
         this.writeHandles();
@@ -225,6 +236,8 @@ class VolumeTool {
     }
 
     private clearAll() {
+        if (this.releveId) this.ctx.releves.remove(this.releveId);
+        this.releveId = null;
         this.state = 'idle';
         this.result = null;
         this.cancelRecompute();
@@ -242,12 +255,14 @@ class VolumeTool {
     // ── Historique ──
 
     private snapshot(): Snapshot {
+        this.sync();
         const c = this.center, h = this.halfExtents;
-        return { state: this.state, center: [c.x, c.y, c.z], halfExtents: [h.x, h.y, h.z], yaw: this.yaw };
+        return { state: this.state, center: [c.x, c.y, c.z], halfExtents: [h.x, h.y, h.z], yaw: this.yaw, id: this.releveId };
     }
 
     private restore(s: Snapshot) {
         this.state = s.state;
+        this.releveId = s.id;
         this.center.set(...s.center);
         this.halfExtents.set(...s.halfExtents);
         this.yaw = s.yaw;
@@ -264,10 +279,109 @@ class VolumeTool {
         this.refresh();
     }
 
+    // ── Carnet de relevés ──
+
+    // La boîte posée est un relevé du carnet ; il suit chaque réglage. Le
+    // volume n'est écrit qu'une fois calculé pour la boîte telle qu'elle est.
+    private sync() {
+        const store = this.ctx.releves;
+        if (this.releveId && !store.isMine(this.releveId)) {
+            this.releveId = null;
+            return;
+        }
+        if (this.state !== 'placed') return;
+        const c = this.center, h = this.halfExtents;
+        const sol = this.corners().filter((_, i) => !(i & 2));
+        // Ordre du contour : (-x,-z), (+x,-z), (+x,+z), (-x,+z).
+        const contour = [sol[0], sol[1], sol[3], sol[2]].map(p => [p.x, p.y, p.z] as V3);
+        const old = store.get(this.releveId);
+        const r = store.upsert({
+            id: this.releveId ?? undefined,
+            type: 'zone',
+            lecture: 'cubature',
+            points: contour,
+            ouvertures: [],
+            boite: { centre: [c.x, c.y, c.z], demiTailles: [h.x, h.y, h.z], cap: this.yaw },
+            resultats: !this.computing && this.result ? { volume: this.result.volume, couverture: this.result.coverage, hauteurMax: this.result.maxHeight } : {},
+            vue: old?.vue ?? vueCourante(this.global, [c.x, c.y, c.z])
+        });
+        this.releveId = r.id;
+    }
+
+    // Rouvre une cubature du carnet pour la corriger.
+    openReleve(r: ReleveZone) {
+        this.sync();
+        if (!r.boite) return;
+        this.releveId = r.id;
+        this.state = 'placed';
+        this.center.set(...r.boite.centre);
+        this.halfExtents.set(...r.boite.demiTailles);
+        this.yaw = r.boite.cap;
+        this.result = null;
+        this.pointerHandler.reset();
+        this.updateAxes();
+        this.writeHandles();
+        this.scheduleRecompute(0);
+        this.refresh();
+    }
+
+    // Garde la boîte au carnet et en prépare une autre.
+    private startNewBox() {
+        this.pointerHandler.track(this.ctx.say('history.box-new'), () => {
+            this.sync();
+            this.releveId = null;
+            this.state = 'idle';
+            this.result = null;
+            this.cancelRecompute();
+            this.highlight.clear();
+            this.pointerHandler.reset();
+            this.refresh();
+        });
+    }
+
+    private deleteKept(id: string) {
+        const ctx = this.ctx;
+        const done = this.pointerHandler.track(ctx.say('history.box-cleared'), () => {
+            if (id === this.releveId) {
+                this.clearAll();
+            } else {
+                ctx.releves.remove(id);
+                this.refresh();
+            }
+        });
+        if (done) ctx.toast.show(ctx.say('volume.cleared'), { label: ctx.say('history.undo'), onClick: () => ctx.undo() });
+    }
+
+    private addKept(body: HTMLElement) {
+        const ctx = this.ctx;
+        const kept = ctx.releves.mine().filter((r): r is ReleveZone => r.type === 'zone' && r.lecture === 'cubature');
+        if (!kept.length) return;
+        addSectionTitle(body, ctx.say('volume.kept', { n: kept.length }));
+        addList(body, [...kept].reverse().map(r => ({
+            name: r.nom ? `${r.ref} · ${r.nom}` : r.ref,
+            value: valeurTexte(r),
+            selected: r.id === this.releveId,
+            onSelect: () => {
+                allerAuReleve(this.global, r);
+                ctx.releves.select(r.id);
+                if (r.id !== this.releveId) this.openReleve(r);
+            },
+            onDelete: () => this.deleteKept(r.id)
+        })));
+    }
+
     // ── Consigne et panneau ──
 
     private refresh() {
         this.global.app.renderNextFrame = true;
+        if (this.releveId && !this.ctx.releves.isMine(this.releveId)) {
+            this.releveId = null;
+            this.state = 'idle';
+            this.result = null;
+            this.cancelRecompute();
+            this.highlight.clear();
+            this.pointerHandler.reset();
+        }
         if (!this.active) return;
         const ctx = this.ctx;
         if (this.state === 'idle') {
@@ -376,6 +490,7 @@ class VolumeTool {
             this.recomputeTimer = null;
             this.result = this.computeVolume();
             this.computing = false;
+            this.sync();
             this.updatePanel();
             this.global.app.renderNextFrame = true;
         }, delay);
@@ -515,6 +630,7 @@ class VolumeTool {
 
     private render() {
         if (!this.drawCanvas) return;
+        setEditingReleve(OWNER, this.releveId);
 
         const dpr = window.devicePixelRatio || 1;
         const width = window.innerWidth;
@@ -630,6 +746,7 @@ class VolumeTool {
         if (this.state === 'idle') {
             ctx.shell.setSummary(OWNER, '');
             addNote(body, ctx.say('volume.empty'));
+            this.addKept(body);
             ctx.shell.setActions(OWNER, []);
             return;
         }
@@ -656,13 +773,13 @@ class VolumeTool {
         const yawValue = el('span', 'shell-field-value');
         v.yaw = yawValue;
         this.yawInput.addEventListener('pointerdown', () => {
-            this.yawBefore ??= this.snapshot();
+            this.yawBefore ??= ctx.capture(() => this.snapshot());
         });
         this.yawInput.addEventListener('keydown', () => {
-            this.yawBefore ??= this.snapshot();
+            this.yawBefore ??= ctx.capture(() => this.snapshot());
         });
         this.yawInput.addEventListener('input', () => {
-            this.yawBefore ??= this.snapshot();
+            this.yawBefore ??= ctx.capture(() => this.snapshot());
             this.yaw = Number(this.yawInput.value) * Math.PI / 180;
             this.updateAxes();
             this.writeHandles();
@@ -674,8 +791,15 @@ class VolumeTool {
             const before = this.yawBefore;
             this.yawBefore = null;
             if (!before) return;
-            const command = snapshotCommand(ctx.say('history.box-rotated'), OWNER, before, this.snapshot(), s => this.restore(s));
-            if (command) ctx.history.push(command);
+            const after = ctx.capture(() => this.snapshot());
+            if (JSON.stringify(before) === JSON.stringify(after)) return;
+            const restore = (s: Snapshot) => this.restore(s);
+            ctx.history.push({
+                label: ctx.say('history.box-rotated'),
+                owner: OWNER,
+                undo: () => ctx.reinstate(restore, before),
+                redo: () => ctx.reinstate(restore, after)
+            });
         });
         yawRow.append(yawLabel, this.yawInput, yawValue);
         body.appendChild(yawRow);
@@ -699,8 +823,10 @@ class VolumeTool {
         addUnitField(more);
 
         addNote(body, ctx.say('volume.note'));
+        this.addKept(body);
 
         ctx.shell.setActions(OWNER, [
+            { label: ctx.say('volume.new-box'), onClick: () => this.startNewBox() },
             { label: ctx.say('volume.recompute'), onClick: () => this.scheduleRecompute(0) },
             { label: ctx.say('shell.clear'), onClick: () => this.clearFromButton() }
         ]);

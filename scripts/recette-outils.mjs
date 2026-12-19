@@ -105,7 +105,7 @@ const near = (txt, unit, metres) => {
 
 const ARGS = ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'];
 
-const open = async (browser, { width, height, touch, lang = 'fr', view = 'settings.json' }) => {
+const open = async (browser, { width, height, touch, lang = 'fr', view = 'settings.json', projet = false }) => {
     cam = readSettings(view).cameras[0].initial;
     const ctx = await browser.newContext({
         viewport: { width, height },
@@ -117,7 +117,10 @@ const open = async (browser, { width, height, touch, lang = 'fr', view = 'settin
     const page = await ctx.newPage();
     const errors = [];
     page.on('pageerror', e => errors.push(e.message));
-    const url = `${BASE}?content=./${SCENE}/scene.ply&settings=./${SCENE}/${view}&webgl&nointro&lang=${lang}`;
+    // projet : la scène par son project.json, avec la mini-carte (lot C)
+    const url = projet ?
+        `${BASE}?project=./${SCENE}/project.json&webgl&nointro&lang=${lang}` :
+        `${BASE}?content=./${SCENE}/scene.ply&settings=./${SCENE}/${view}&webgl&nointro&lang=${lang}`;
     await page.goto(url, { waitUntil: 'load' });
     await page.waitForFunction(() => !document.querySelector('#controlsWrap')?.classList.contains('hidden'), null, { timeout: 120000 });
     await page.waitForTimeout(5000);
@@ -163,10 +166,13 @@ const shown = (page, sel) => page.evaluate((s) => {
 // Réveille l'interface (elle s'efface sans geste), puis appuie sur le bouton.
 const press = async (page, touch, id) => {
     if (!(await shown(page, `#${id}`))) {
-        if (touch) await page.touchscreen.tap(5, 5);
+        // en haut au milieu : le coin gauche porte la mini-carte, qui garde
+        // ses gestes pour elle
+        const mid = Math.round((page.viewportSize()?.width ?? 800) / 2);
+        if (touch) await page.touchscreen.tap(mid, 5);
         else {
-            await page.mouse.move(20, 20);
-            await page.mouse.move(24, 24);
+            await page.mouse.move(mid, 20);
+            await page.mouse.move(mid + 4, 24);
         }
         await page.waitForTimeout(400);
     }
@@ -208,7 +214,7 @@ const desktop = async (browser) => {
     await shot(page, 'ordi-01-accueil');
 
     // Six outils visibles, dans l'ordre de la spec.
-    const dock = await page.evaluate(() => [...document.querySelectorAll('#toolDock .dockTool:not(.dockAction)')].map(b => b.id));
+    const dock = await page.evaluate(() => [...document.querySelectorAll('#toolDock .dockTool:not(.dockAction):not(.dockReleves)')].map(b => b.id));
     check('ordi : six outils dans la barre', dock.join() === 'measure,areaMeasure,flatnessMeasure,section,volumeMeasure,pointXYZ', dock.join());
 
     // D2 : sans outil ouvert, la barre s'efface après 4 s sans geste ; un
@@ -633,7 +639,183 @@ const viseeTelephone = async (browser) => {
 
 // RECETTE=socle, visee, ou les parties une à une (dehors, aplomb, sejour,
 // telephone, angles), séparées par des virgules.
-const QUOI = (process.env.RECETTE ?? 'socle,visee').split(',');
+// ── Lot C : carnet de relevés (docs/outils-v2.md, §4.8) ──
+
+const rows = page => page.evaluate(() => [...document.querySelectorAll('#toolShell .carnet-row')].map(r => ({
+    id: r.dataset.releve,
+    text: r.innerText.replace(/\s+/g, ' ').trim(),
+    hidden: r.classList.contains('hidden-releve')
+})));
+const openCarnet = async (page, touch = false) => {
+    if (!(await isOn(page, 'releves'))) await press(page, touch, 'releves');
+    await page.waitForTimeout(400);
+};
+const download = async (page, action) => {
+    const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 30000 }), action()]);
+    const path = join(OUT, `carnet-${dl.suggestedFilename()}`);
+    await dl.saveAs(path);
+    return { name: dl.suggestedFilename(), text: readFileSync(path, 'latin1'), path };
+};
+const clickButton = async (page, label) => {
+    await page.evaluate((l) => {
+        const b = [...document.querySelectorAll('#toolShell button')].find(x => x.textContent.trim() === l);
+        b?.click();
+    }, label);
+    await page.waitForTimeout(500);
+};
+
+const carnet = async (browser) => {
+    const vw = 1440, vh = 900;
+    const { ctx, page, errors } = await open(browser, { width: vw, height: vh, touch: false, projet: true });
+    await ctx.grantPermissions(['clipboard-read', 'clipboard-write']);
+    const pts = facade(vw, vh, { x0: 40, x1: 1080, y0: 80, y1: 800 });
+
+    // Une mesure et un point s'inscrivent dans le carnet.
+    await measure(page, false, pts);
+    await setTool(page, false, 'measure', false);
+    await setTool(page, false, 'pointXYZ', true);
+    await tap(page, false, project([0, 1.2, 3.25], vw, vh));
+    await page.waitForTimeout(600);
+    await setTool(page, false, 'pointXYZ', false);
+    const badge = await text(page, '#relevesCount');
+    check('carnet : le bouton Relevés compte 2 relevés', badge.trim() === '2', badge);
+    await openCarnet(page);
+    let list = await rows(page);
+    check('carnet : M1 et P1 listés', list.length === 2 && /^M1\b/.test(list.find(r => r.text.startsWith('M1'))?.text ?? '') && list.some(r => r.text.startsWith('P1')), list.map(r => r.text).join(' | '));
+    const m1 = list.find(r => r.text.startsWith('M1'));
+    check(`carnet : M1 lit ${fr2(pts.metres)} m (± 3 cm)`, near(m1?.text ?? '', 'm', pts.metres), m1?.text);
+    await shot(page, 'carnet-01-panneau');
+
+    // Rechargement : le carnet reste sur l'appareil.
+    await page.reload({ waitUntil: 'load' });
+    await page.waitForFunction(() => !document.querySelector('#controlsWrap')?.classList.contains('hidden'), null, { timeout: 120000 });
+    await page.waitForTimeout(4000);
+    await openCarnet(page);
+    list = await rows(page);
+    check('carnet : relevés retrouvés après rechargement', list.length === 2, list.map(r => r.text).join(' | '));
+
+    // Masquer, renommer, effacer puis annuler.
+    await page.click(`#toolShell .carnet-row[data-releve="${m1.id}"] .carnet-eye`);
+    await page.waitForTimeout(300);
+    list = await rows(page);
+    check('carnet : l\'œil masque M1', list.find(r => r.id === m1.id)?.hidden === true);
+    await page.click(`#toolShell .carnet-row[data-releve="${m1.id}"] .carnet-eye`);
+    const p1 = list.find(r => r.text.startsWith('P1'));
+    await page.click(`#toolShell .carnet-row[data-releve="${p1.id}"] button[title="Renommer"]`);
+    await page.waitForTimeout(300);
+    await page.keyboard.type('Seuil');
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(300);
+    list = await rows(page);
+    check('carnet : P1 renommé « Seuil »', /P1 Seuil/.test(list.find(r => r.id === p1.id)?.text ?? ''), list.find(r => r.id === p1.id)?.text);
+    await page.click(`#toolShell .carnet-row[data-releve="${p1.id}"] button[title="Effacer P1"]`);
+    await page.waitForTimeout(300);
+    const toastText = await text(page, '#toolToast');
+    list = await rows(page);
+    check('carnet : P1 effacé, avec « Annuler »', list.length === 1 && /Annuler/.test(toastText), toastText);
+    await page.keyboard.press('Control+z');
+    await page.waitForTimeout(500);
+    list = await rows(page);
+    check('carnet : Ctrl+Z rend P1 et son nom', list.length === 2 && list.some(r => /P1 Seuil/.test(r.text)), list.map(r => r.text).join(' | '));
+
+    // Les sorties.
+    const csv = await download(page, () => clickButton(page, 'Tableau (CSV)'));
+    check('carnet : CSV avec M1 et P1', /\nM1;/.test(csv.text) && /\nP1;Seuil;/.test(csv.text), csv.name);
+    const dxf = await download(page, () => clickButton(page, 'Dessin (DXF)'));
+    check('carnet : DXF avec les calques des relevés', dxf.text.includes('RELEVES_MESURES') && dxf.text.includes('RELEVES_POINTS') && dxf.text.includes('AcDb3dPolyline') === false && dxf.text.includes('LINE'), dxf.name);
+    const json = await download(page, () => clickButton(page, 'Fichier de relevés'));
+    let carnetLu = null;
+    try {
+        carnetLu = JSON.parse(readFileSync(json.path, 'utf8'));
+    } catch { /* illisible */ }
+    check('carnet : fichier de relevés lisible (2 relevés)', carnetLu?.format === 'artlight.releves/1' && carnetLu.releves.length === 2, json.name);
+    await clickButton(page, 'Rapport PDF');
+    const pdf = await download(page, () => page.click('.section-pdf-create'));
+    check('carnet : rapport PDF', pdf.text.startsWith('%PDF') && /\/Count 2\b/.test(pdf.text), `${pdf.name}, ${Math.round(pdf.text.length / 1024)} Ko`);
+
+    // Lien : une autre fenêtre (sans le carnet de cet appareil) reçoit les
+    // relevés et la vue.
+    await clickButton(page, 'Copier le lien');
+    await page.waitForTimeout(800);
+    const lien = await page.evaluate(() => navigator.clipboard.readText());
+    check('carnet : lien copié avec les relevés', /#.*releves=/.test(lien) && lien.length < 6200, `${lien.length} caractères`);
+    await shot(page, 'carnet-02-sorties');
+
+    // Rouvrir M1 depuis le carnet : l'outil Mesure s'ouvre sur lui.
+    await page.click(`#toolShell .carnet-row[data-releve="${m1.id}"] .carnet-main`);
+    await page.waitForTimeout(1500);
+    const reopened = await isOn(page, 'measure');
+    const sum = await summary(page);
+    check('carnet : M1 se rouvre dans Mesure', reopened && near(sum, 'm', pts.metres), oneLine(sum).slice(0, 60));
+    await setTool(page, false, 'measure', false);
+
+    // Mini-carte : les relevés s'y dessinent, M1 choisi en blanc.
+    await page.click('#minimap .minimap-compact');
+    await page.waitForTimeout(800);
+    const traits = await page.evaluate(() => {
+        const c = document.querySelector('#minimap .minimap-panel canvas');
+        if (!c) return { lime: 0, blanc: 0 };
+        const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+        let lime = 0, blanc = 0;
+        for (let i = 0; i < d.length; i += 4) {
+            if (d[i] > 160 && d[i] < 215 && d[i + 1] > 225 && d[i + 2] > 70 && d[i + 2] < 130) lime++;
+            if (d[i] > 245 && d[i + 1] > 245 && d[i + 2] > 245) blanc++;
+        }
+        return { lime, blanc };
+    });
+    await shot(page, 'carnet-05-carte');
+    check('carnet : relevés sur la mini-carte', traits.lime > 5 && traits.blanc > 20, `${traits.lime} px verts, ${traits.blanc} px blancs`);
+    await page.click('#minimap .minimap-close');
+    await page.waitForTimeout(300);
+    check('carnet : aucune erreur de page', errors.length === 0, errors.join(' | '));
+
+    const autre = await browser.newContext({ viewport: { width: vw, height: vh }, locale: 'fr-FR', deviceScaleFactor: 1 });
+    const page2 = await autre.newPage();
+    const errors2 = [];
+    page2.on('pageerror', e => errors2.push(e.message));
+    await page2.goto(lien, { waitUntil: 'load' });
+    await page2.waitForFunction(() => !document.querySelector('#controlsWrap')?.classList.contains('hidden'), null, { timeout: 120000 });
+    await page2.waitForTimeout(4000);
+    const recu = await text(page2, '#toolToast');
+    check('lien : relevés reçus annoncés', /2 relevé\(s\) reçu\(s\)/.test(recu), recu);
+    await openCarnet(page2);
+    const shell2 = await text(page2, '#toolShell');
+    check('lien : groupe « Reçus par lien »', /Reçus par lien \(2\)/i.test(shell2) && /Seuil/.test(shell2), oneLine(shell2).slice(0, 100));
+    await shot(page2, 'carnet-03-lien');
+    await clickButton(page2, 'Ajouter à mes relevés');
+    const shell3 = await text(page2, '#toolShell');
+    check('lien : « Ajouter à mes relevés » les fait vôtres', !/Reçus par lien/.test(shell3) && (await rows(page2)).length === 2, oneLine(shell3).slice(0, 100));
+
+    // Import du fichier dans cette autre fenêtre : deux relevés de plus.
+    await page2.setInputFiles('input[type=file][accept=".json,application/json"]', json.path);
+    await page2.waitForTimeout(800);
+    check('import : deux relevés ajoutés', (await rows(page2)).length === 4, (await rows(page2)).map(r => r.text.split(' ')[0]).join(' '));
+    check('lien : aucune erreur de page', errors2.length === 0, errors2.join(' | '));
+    await autre.close();
+    await ctx.close();
+
+    // Téléphone : le bouton Relevés reste dans la barre, le panneau s'ouvre
+    // en feuille basse, sans mot de clavier.
+    const tel = await open(browser, { width: 390, height: 844, touch: true });
+    await tel.page.touchscreen.tap(5, 422);
+    await tel.page.waitForTimeout(400);
+    check('tel : bouton Relevés visible', await shown(tel.page, '#releves'));
+    await openCarnet(tel.page, true);
+    const telText = await text(tel.page, '#toolShell');
+    check('tel : panneau Relevés sans mot de clavier', /Relevés/i.test(telText) && !/Cliquez|clic|Échap|Entrée|Maj/.test(telText), oneLine(telText).slice(0, 90));
+    await shot(tel.page, 'carnet-04-tel');
+    await tel.ctx.close();
+
+    // Anglais : aucun mot français dans le panneau.
+    const en = await open(browser, { width: vw, height: vh, touch: false, lang: 'en' });
+    await openCarnet(en.page);
+    const enText = await en.page.evaluate(() => document.querySelector('#ui')?.innerText ?? '');
+    const m = enText.match(/\b(Relevés|Mesure|Exporter|Importer|Copier|Rapport|Tous|Coupes?)\b/);
+    check('anglais : panneau Relevés sans mot français', !m, m?.[0]);
+    await en.ctx.close();
+};
+
+const QUOI = (process.env.RECETTE ?? 'socle,visee,carnet').split(',');
 const veut = (...noms) => noms.some(n => QUOI.includes(n));
 const browser = await chromium.launch({ args: ARGS });
 try {
@@ -648,6 +830,7 @@ try {
     if (veut('visee', 'sejour')) await viseeSejour(browser);
     if (veut('visee', 'telephone')) await viseeTelephone(browser);
     if (veut('visee', 'angles')) await viseeAngles(browser);
+    if (veut('carnet')) await carnet(browser);
 } finally {
     await browser.close();
 }

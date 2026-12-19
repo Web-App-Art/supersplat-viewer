@@ -30,6 +30,7 @@ import { XRAY_INTENSITY_DEFAULT } from './point-xray'; // ARTLIGHT (TKT-288)
 import { applyArrivalPose } from './portals';
 import { FrameRateWatch, isReducedQuality, loadQualityChoice, saveQualityChoice } from './quality'; // ARTLIGHT (TKT-270, TKT-273)
 import { importSettings } from './settings';
+import { initReleves } from './tools/releves-init';
 import type { Config, Global } from './types';
 import { initPoster, initUI } from './ui';
 import { Viewer } from './viewer';
@@ -468,6 +469,7 @@ const main = async (canvas: HTMLCanvasElement, settingsJson: any, config: Config
         volumeMeasureMode: false,
         pointMode: false,
         sectionMode: false,
+        relevesMode: false,
         insideBuilding: false,
         speedLevel: loadSpeedLevel(sceneKey, config.speed),
         fov: loadFov(sceneKey, parseFov(settings.cameras[0]?.initial?.fov) ?? config.defaultFov),
@@ -569,6 +571,7 @@ const main = async (canvas: HTMLCanvasElement, settingsJson: any, config: Config
     // Initialize user interface
     initLocalization(config.lang);
     initUI(global);
+    initReleves(global, sceneKey); // ARTLIGHT (outils v2, lot C) : carnet de relevés
 
     // Load model
     const gsplatLoad = loadGsplat(

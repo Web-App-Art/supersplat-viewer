@@ -3,13 +3,17 @@ import { Vec3 } from 'playcanvas';
 import { formatCoords } from './coordinates';
 import { createSegmented } from './tool-panel';
 import { ToolPointerHandler } from './tool-pointer-handler';
-import { worldToScreen, drawEdgeLabel, formatDistance, ACCENT_COLOR, verticalAxis } from './tool-utils';
+import { worldToScreen, drawEdgeLabel, ACCENT_COLOR, verticalAxis } from './tool-utils';
 import { aimSettings, onAimSettingsChange, setForcedConstraint } from './tools/aim';
 import type { AimResult } from './tools/aim';
 import { getToolContext } from './tools/context';
 import type { ToolContext } from './tools/context';
 import { isSquare, polylineLength, surfaceAngle } from './tools/measure-math';
+import { setEditingReleve } from './tools/overlay';
 import { probeScene } from './tools/probe-scene';
+import type { ModeMesure, ReleveMesure } from './tools/releves-model';
+import { enregistrerOuverture } from './tools/releves-router';
+import { allerAuReleve, toTriple, valeurTexte, vueCourante } from './tools/releves-ui';
 import { addDetails, addList, addNote, addRow, addSectionTitle, addUnitField, el } from './tools/shell-dom';
 import { getLengthUnit, len, num, onLengthUnitChange, signedLen, slope as fmtSlope } from './tools/unit-setting';
 import { segmentParts } from './tools/units';
@@ -25,8 +29,9 @@ import type { Global } from './types';
 // - Mur à mur : un clic sur un mur, le mur d'en face est trouvé le long de
 //   sa normale ramenée à l'horizontale.
 // - Angle : un clic sur chaque surface ; « D'équerre » de 89,5° à 90,5°.
-// Un clic de plus commence une nouvelle mesure et garde la précédente dans
-// « Mesures de cette visite ». Clic droit court : retire le dernier point ;
+// Un clic de plus commence une nouvelle mesure ; la précédente est déjà dans
+// le carnet de relevés (lot C : une mesure terminée y est écrite aussitôt,
+// et y suit chaque correction). Clic droit court : retire le dernier point ;
 // Échap : abandonne le tracé ; Ctrl+Z défait chaque geste. Les extrémités
 // d'une mesure finie se glissent, sur la surface.
 // Voir docs/outils-v2.md, §2 et §3.
@@ -44,17 +49,15 @@ type Measure = {
     normals: Vec3[];
     // Mesure automatique faite sur le niveau de détail affiché, pas le plus fin.
     coarse?: boolean;
+    // Relevé du carnet qui porte cette mesure, une fois terminée.
+    id?: string;
 };
 
-type KeptMeasure = Measure & { n: number };
-
-type SavedMeasure = { mode: MeasureMode, points: V3[], normals: V3[], coarse?: boolean };
+type SavedMeasure = { mode: MeasureMode, points: V3[], normals: V3[], coarse?: boolean, id?: string };
 
 type Snapshot = {
     state: MeasureState;
     current: SavedMeasure;
-    kept: (SavedMeasure & { n: number })[];
-    next: number;
 };
 
 const OWNER = 'measureMode';
@@ -66,7 +69,24 @@ const CHAIN_KEY = 'artlight.measure.chain';
 const toArr = (v: Vec3): V3 => [v.x, v.y, v.z];
 const toVec = (a: V3) => new Vec3(a[0], a[1], a[2]);
 
-const KEPT_COLOR = 'rgba(190, 242, 100, 0.75)';
+// Façon de mesurer de l'outil et nature du relevé, dans les deux sens.
+const toReleveMode = (m: Measure): ModeMesure => {
+    switch (m.mode) {
+        case 'height': return 'hauteur';
+        case 'wall': return 'mur';
+        case 'angle': return 'angle';
+        default: return m.points.length > 2 ? 'chaine' : 'points';
+    }
+};
+
+const fromReleveMode = (mode: ModeMesure): MeasureMode => {
+    switch (mode) {
+        case 'hauteur': return 'height';
+        case 'mur': return 'wall';
+        case 'angle': return 'angle';
+        default: return 'line';
+    }
+};
 
 const readPref = (key: string) => {
     try {
@@ -86,8 +106,8 @@ const writePref = (key: string, value: string) => {
 
 const emptyMeasure = (mode: MeasureMode): Measure => ({ mode, points: [], normals: [] });
 
-const save = (m: Measure): SavedMeasure => ({ mode: m.mode, points: m.points.map(toArr), normals: m.normals.map(toArr), coarse: m.coarse });
-const load = (m: SavedMeasure): Measure => ({ mode: m.mode, points: m.points.map(toVec), normals: m.normals.map(toVec), coarse: m.coarse });
+const save = (m: Measure): SavedMeasure => ({ mode: m.mode, points: m.points.map(toArr), normals: m.normals.map(toArr), coarse: m.coarse, id: m.id });
+const load = (m: SavedMeasure): Measure => ({ mode: m.mode, points: m.points.map(toVec), normals: m.normals.map(toVec), coarse: m.coarse, id: m.id });
 
 class MeasureTool {
     private global: Global;
@@ -102,12 +122,6 @@ class MeasureTool {
     private mode: MeasureMode;
 
     private chain: boolean;
-
-    // Mesures terminées de cette visite, numérotées M1, M2… (numéros jamais
-    // réattribués).
-    private kept: KeptMeasure[] = [];
-
-    private next = 1;
 
     private overlay: HTMLDivElement | null = null;
 
@@ -136,6 +150,7 @@ class MeasureTool {
     private probing = false;
 
     constructor(global: Global) {
+        enregistrerOuverture(OWNER, r => r.type === 'mesure' && this.openReleve(r));
         this.global = global;
         const mode = readPref(MODE_KEY) as MeasureMode;
         this.mode = MODES.includes(mode) ? mode : 'line';
@@ -169,12 +184,63 @@ class MeasureTool {
     }
 
     // Points auxquels s'accrocher : le tracé en cours d'abord (son dernier
-    // point finit une mesure enchaînée), puis les mesures gardées.
+    // point finit une mesure enchaînée), puis les mesures visibles du carnet.
     private snapPoints(): Vec3[] {
         if (this.nextMode() !== 'line') return [];
         const pts = [...this.current.points];
-        for (const k of this.kept) if (k.mode !== 'angle') pts.push(...k.points);
+        for (const r of this.ctx.releves.all()) {
+            if (r.type !== 'mesure' || !r.visible || r.mode === 'angle' || r.id === this.current.id) continue;
+            for (const p of r.points) pts.push(toVec(p));
+        }
         return pts;
+    }
+
+    // ── Carnet ──
+
+    // Écrit la mesure terminée dans le carnet (ou l'y met à jour). Une
+    // mesure dont le relevé a été effacé ailleurs (carnet) est lâchée.
+    private sync() {
+        const m = this.current;
+        const store = this.ctx.releves;
+        if (m.id && !store.isMine(m.id)) {
+            this.current = emptyMeasure(this.mode);
+            this.measureState = 'idle';
+            this.pointerHandler.reset();
+            return;
+        }
+        if (this.measureState !== 'complete' || m.points.length < 2) return;
+        const value = m.mode === 'angle' ? this.angleOf(m) : polylineLength(m.points.map(toArr));
+        if (value === null) return;
+        const points = m.points.map(toTriple);
+        const old = store.get(m.id);
+        const centre = points.reduce<V3>((c, p) => [c[0] + p[0] / points.length, c[1] + p[1] / points.length, c[2] + p[2] / points.length], [0, 0, 0]);
+        const r = store.upsert({
+            id: m.id,
+            type: 'mesure',
+            mode: toReleveMode(m),
+            points,
+            normales: m.mode === 'angle' ? m.normals.map(toTriple) : undefined,
+            valeur: value,
+            grossier: m.coarse || undefined,
+            vue: old?.vue ?? vueCourante(this.global, centre)
+        });
+        m.id = r.id;
+    }
+
+    // Rouvre un relevé du carnet pour le corriger (la mesure en cours, si
+    // elle est finie, est déjà dans le carnet).
+    openReleve(r: ReleveMesure) {
+        this.sync();
+        this.current = {
+            mode: fromReleveMode(r.mode),
+            points: r.points.map(toVec),
+            normals: (r.normales ?? []).map(toVec),
+            coarse: r.grossier,
+            id: r.id
+        };
+        this.measureState = 'complete';
+        this.pointerHandler.reset();
+        this.refresh();
     }
 
     activate() {
@@ -235,6 +301,8 @@ class MeasureTool {
         setForcedConstraint(null);
 
         this.pointerHandler.deactivate();
+        this.sync();
+        setEditingReleve(OWNER, null);
         this.ctx.shell.close(OWNER);
         this.ctx.hint.clear(OWNER);
         this.detail = null;
@@ -244,8 +312,7 @@ class MeasureTool {
             this.overlay = null;
         }
         this.drawCanvas = null;
-        // La mesure en cours et la liste restent : elles reviennent à la
-        // réouverture.
+        // La mesure en cours reste : elle revient à la réouverture.
     }
 
     destroy() {
@@ -309,9 +376,9 @@ class MeasureTool {
         this.refresh();
     }
 
-    // Garde la mesure finie et en prépare une nouvelle.
+    // La mesure finie reste dans le carnet ; on en prépare une nouvelle.
     private startNew(mode: MeasureMode) {
-        this.keepCurrent();
+        this.sync();
         this.current = emptyMeasure(mode);
         this.measureState = 'idle';
         this.pointerHandler.selectedIndex = -1;
@@ -375,11 +442,6 @@ class MeasureTool {
         else finish();
     }
 
-    private keepCurrent() {
-        if (this.measureState !== 'complete' || this.current.points.length < 2) return;
-        this.kept.push({ ...this.current, points: this.current.points.map(p => p.clone()), normals: this.current.normals.map(n => n.clone()), n: this.next++ });
-    }
-
     private removeLast() {
         this.current.points.pop();
         this.current.normals.splice(this.current.points.length);
@@ -390,7 +452,9 @@ class MeasureTool {
         this.refresh();
     }
 
+    // Abandonne le tracé ; une mesure finie (« Effacer ») quitte le carnet.
     private abandon() {
+        if (this.current.id) this.ctx.releves.remove(this.current.id);
         this.current = emptyMeasure(this.mode);
         this.measureState = 'idle';
         this.pointerHandler.reset();
@@ -425,9 +489,9 @@ class MeasureTool {
         if (done) this.offerUndo('measure.cleared');
     }
 
-    private deleteKept(n: number) {
+    private deleteKept(id: string) {
         const done = this.pointerHandler.track(this.ctx.say('history.measure-cleared'), () => {
-            this.kept = this.kept.filter(k => k.n !== n);
+            this.ctx.releves.remove(id);
             this.refresh();
         });
         if (done) this.offerUndo('measure.cleared');
@@ -465,19 +529,16 @@ class MeasureTool {
     // ── Historique ──
 
     private snapshot(): Snapshot {
+        this.sync();
         return {
             state: this.measureState,
-            current: save(this.current),
-            kept: this.kept.map(k => ({ ...save(k), n: k.n })),
-            next: this.next
+            current: save(this.current)
         };
     }
 
     private restore(s: Snapshot) {
         this.measureState = s.state;
         this.current = load(s.current);
-        this.kept = s.kept.map(k => ({ ...load(k), n: k.n }));
-        this.next = s.next;
         this.pointerHandler.reset();
         this.refresh();
     }
@@ -486,6 +547,7 @@ class MeasureTool {
 
     private refresh() {
         this.global.app.renderNextFrame = true;
+        this.sync();
         if (!this.active) return;
         this.updateHint();
         this.buildPanel();
@@ -580,13 +642,20 @@ class MeasureTool {
 
         addUnitField(body);
 
-        // Mesures de cette visite.
-        if (this.kept.length) {
-            addSectionTitle(body, ctx.say('measure.kept', { n: this.kept.length }));
-            addList(body, [...this.kept].reverse().map(k => ({
-                name: `M${k.n} · ${ctx.say(`measure.mode.${k.mode}`)}`,
-                value: this.valueText(k),
-                onDelete: () => this.deleteKept(k.n)
+        // Mesures du carnet faites sur cet appareil.
+        const kept = ctx.releves.mine().filter((r): r is ReleveMesure => r.type === 'mesure');
+        if (kept.length) {
+            addSectionTitle(body, ctx.say('measure.kept', { n: kept.length }));
+            addList(body, [...kept].reverse().map(r => ({
+                name: r.nom ? `${r.ref} · ${r.nom}` : `${r.ref} · ${ctx.say(`releves.nature.${r.mode}`)}`,
+                value: valeurTexte(r),
+                selected: r.id === this.current.id,
+                onSelect: r.id === this.current.id ? undefined : () => {
+                    allerAuReleve(this.global, r);
+                    this.ctx.releves.select(r.id);
+                    this.openReleve(r);
+                },
+                onDelete: () => this.deleteKept(r.id)
             })));
             addNote(body, ctx.say('measure.kept-note'));
         }
@@ -701,28 +770,9 @@ class MeasureTool {
 
         const camera = this.global.camera;
 
-        // Mesures gardées : trait plus discret, nom et valeur.
-        for (const k of this.kept) {
-            const s = k.points.map(p => worldToScreen(camera, p));
-            if (s.some(p => p.behind)) continue;
-            if (k.mode !== 'angle') {
-                ctx.strokeStyle = KEPT_COLOR;
-                ctx.lineWidth = 1.5;
-                ctx.setLineDash([6, 4]);
-                ctx.beginPath();
-                s.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
-                ctx.stroke();
-                ctx.setLineDash([]);
-            }
-            for (const p of s) {
-                ctx.beginPath();
-                ctx.arc(p.x, p.y, 3.5, 0, Math.PI * 2);
-                ctx.fillStyle = KEPT_COLOR;
-                ctx.fill();
-            }
-            const mid = this.labelAnchor(s);
-            this.drawTag(ctx, `M${k.n} · ${k.mode === 'angle' ? this.valueText(k) : formatDistance(polylineLength(k.points.map(toArr)))}`, mid.x, mid.y);
-        }
+        // Les mesures gardées sont dessinées par le calque des relevés ;
+        // celle qu'on corrige ici, par l'outil.
+        setEditingReleve(OWNER, this.current.id);
 
         const m = this.current;
         if (m.points.length === 0) {
@@ -825,19 +875,6 @@ class MeasureTool {
         if (s.length === 2) return { x: (s[0].x + s[1].x) / 2, y: (s[0].y + s[1].y) / 2 };
         const i = Math.floor((s.length - 1) / 2);
         return { x: (s[i].x + s[i + 1].x) / 2, y: (s[i].y + s[i + 1].y) / 2 };
-    }
-
-    private drawTag(ctx: CanvasRenderingContext2D, text: string, x: number, y: number) {
-        ctx.font = '12px Arial';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        const w = ctx.measureText(text).width;
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
-        ctx.beginPath();
-        ctx.roundRect(x - w / 2 - 5, y - 9, w + 10, 18, 4);
-        ctx.fill();
-        ctx.fillStyle = '#e4e4e7';
-        ctx.fillText(text, x, y);
     }
 
     // Coordonnées du point sélectionné, dans le repère affiché.

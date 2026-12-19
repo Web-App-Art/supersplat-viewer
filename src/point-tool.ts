@@ -17,6 +17,11 @@
 // et, pour une scène en UTM, propose de basculer en Lambert-93.
 //
 // TKT-231 : si H est ellipsoïdale, une 2e bascule affiche l'altitude NGF.
+//
+// Outils v2, lot C : chaque point est un relevé du carnet (P1, P2…, numéros
+// jamais réattribués dans la visite). La liste de l'outil est celle des
+// points du carnet faits sur cet appareil ; l'outil les dessine avec leurs
+// coordonnées tant qu'il est ouvert, le calque des relevés ensuite.
 
 import { Vec3 } from 'playcanvas';
 
@@ -27,9 +32,15 @@ import { ToolPointerHandler } from './tool-pointer-handler';
 import { worldToScreen, copyTable, ACCENT_COLOR } from './tool-utils';
 import { getToolContext } from './tools/context';
 import type { ToolContext } from './tools/context';
+import { setEditingReleve } from './tools/overlay';
+import { titreDe } from './tools/releves-model';
+import type { RelevePoint } from './tools/releves-model';
+import { enregistrerOuverture } from './tools/releves-router';
+import { toTriple, toVec3, vueCourante } from './tools/releves-ui';
 import type { Global } from './types';
 
 type XyzPoint = {
+    id: string;
     label: string;
     pos: Vec3;
 };
@@ -47,10 +58,9 @@ const COPIED_FEEDBACK_MS = 2500;
 
 const OWNER = 'pointMode';
 
-type Snapshot = {
-    points: { label: string, pos: [number, number, number] }[];
-    next: number;
-};
+// L'état de l'outil vit dans le carnet : sa photographie ne porte rien
+// d'autre (le carnet est photographié à côté, voir ToolContext.capture).
+type Snapshot = null;
 
 const LABEL_FONT = '12px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
 
@@ -59,11 +69,12 @@ class PointTool {
 
     private pointerHandler: ToolPointerHandler;
 
+    // Points du carnet faits sur cet appareil, dans l'ordre de création. Les
+    // numéros ne sont jamais réattribués : supprimer P2 laisse P3 en P3,
+    // pour ne pas fausser un relevé déjà noté.
     private points: XyzPoint[] = [];
 
-    // Les numéros ne sont jamais réattribués : supprimer P2 laisse P3 en P3,
-    // pour ne pas fausser un relevé déjà noté.
-    private nextNumber = 1;
+    private offStore: (() => void) | null = null;
 
     private overlay: HTMLDivElement | null = null;
 
@@ -116,6 +127,7 @@ class PointTool {
     private coordsHandler = () => this.refreshZero();
 
     constructor(global: Global) {
+        enregistrerOuverture(OWNER, r => r.type === 'point' && this.openReleve(r));
         this.global = global;
         this.pointerHandler = new ToolPointerHandler(global, {
             owner: OWNER,
@@ -130,7 +142,7 @@ class PointTool {
             removeLastPoint: () => this.setPickMode('point'),
             abandonTracing: () => this.setPickMode('point'),
             snapshot: () => this.snapshot(),
-            restore: s => this.restore(s as Snapshot),
+            restore: () => this.restore(),
             clickLabel: () => this.ctx.say('history.point-added')
         });
     }
@@ -142,17 +154,44 @@ class PointTool {
     // ── Historique ──
 
     private snapshot(): Snapshot {
-        return {
-            points: this.points.map(p => ({ label: p.label, pos: [p.pos.x, p.pos.y, p.pos.z] })),
-            next: this.nextNumber
-        };
+        this.sync();
+        return null;
     }
 
-    private restore(s: Snapshot) {
-        this.points = s.points.map(p => ({ label: p.label, pos: new Vec3(p.pos[0], p.pos[1], p.pos[2]) }));
-        this.nextNumber = s.next;
+    private restore() {
         this.pointerHandler.reset();
+        this.reload();
+    }
+
+    // ── Carnet ──
+
+    // Relit les points du carnet (après un geste, un effacement dans le
+    // carnet, un rechargement).
+    private reload() {
+        this.points = this.ctx.releves.mine()
+        .filter((r): r is RelevePoint => r.type === 'point')
+        .map(r => ({ id: r.id, label: titreDe(r), pos: toVec3(r.position) }));
+        if (this.pointerHandler.selectedIndex >= this.points.length) this.pointerHandler.selectedIndex = -1;
         this.rebuildList();
+        this.global.app.renderNextFrame = true;
+    }
+
+    // Écrit dans le carnet les positions corrigées (glisser, gizmo).
+    private sync() {
+        const store = this.ctx.releves;
+        for (const p of this.points) {
+            const r = store.get(p.id);
+            if (r?.type !== 'point') continue;
+            const pos = toTriple(p.pos);
+            if (pos.every((v, i) => Math.abs(v - r.position[i]) < 1e-7)) continue;
+            store.upsert({ id: r.id, type: 'point', position: pos, vue: r.vue });
+        }
+    }
+
+    // Sélectionne un point du carnet (ouvert depuis le panneau « Relevés »).
+    openReleve(r: RelevePoint) {
+        const index = this.points.findIndex(p => p.id === r.id);
+        if (index >= 0) this.pointerHandler.selectedIndex = index;
         this.global.app.renderNextFrame = true;
     }
 
@@ -188,6 +227,10 @@ class PointTool {
         this.overlay.appendChild(this.drawCanvas);
 
         this.active = true;
+        this.offStore = this.ctx.releves.on((change) => {
+            if (change.kind !== 'select') this.reload();
+        });
+        this.reload();
         this.showPanel();
         this.pointerHandler.activate();
         this.updateHint();
@@ -225,6 +268,10 @@ class PointTool {
         }
 
         this.active = false;
+        this.sync();
+        this.offStore?.();
+        this.offStore = null;
+        setEditingReleve(OWNER, null);
         this.pointerHandler.deactivate();
         this.global.events.off('coords:changed', this.coordsHandler);
         this.pickMode = 'point';
@@ -238,7 +285,7 @@ class PointTool {
         }
 
         this.drawCanvas = null;
-        // Les points restent : ils reviennent à la réouverture.
+        // Les points restent dans le carnet, dessinés par son calque.
     }
 
     destroy() {
@@ -270,20 +317,15 @@ class PointTool {
             return;
         }
 
-        this.points.push({ label: `P${this.nextNumber++}`, pos: pos.clone() });
+        const position = toTriple(pos);
+        this.ctx.releves.upsert({ type: 'point', position, vue: vueCourante(this.global, position) });
         if (this.points.length === 1) this.ctx.shell.suggest('half');
-        this.rebuildList();
-        this.global.app.renderNextFrame = true;
     }
 
     private deletePoint(index: number) {
-        this.points.splice(index, 1);
+        const point = this.points[index];
         this.pointerHandler.reset();
-        if (this.points.length === 0) {
-            this.nextNumber = 1;
-        }
-        this.rebuildList();
-        this.global.app.renderNextFrame = true;
+        if (point) this.ctx.releves.remove(point.id);
     }
 
     private deleteTracked(index: number) {
@@ -293,11 +335,8 @@ class PointTool {
     }
 
     private clearAll() {
-        this.points = [];
-        this.nextNumber = 1;
         this.pointerHandler.reset();
-        this.rebuildList();
-        this.global.app.renderNextFrame = true;
+        for (const p of this.points.slice()) this.ctx.releves.remove(p.id);
     }
 
     private clearFromButton() {
@@ -336,6 +375,8 @@ class PointTool {
         // peut ne pas avoir eu d'image à lui.
         this.updateRowValues();
 
+        // Les points de l'appareil sont dessinés ici, avec leurs coordonnées.
+        setEditingReleve(OWNER, this.points.map(p => p.id));
         if (this.points.length === 0) return;
 
         const camera = this.global.camera;

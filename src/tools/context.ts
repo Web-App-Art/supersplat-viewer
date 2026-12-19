@@ -14,6 +14,8 @@ import { closeTools } from '../tool-utils';
 import type { Global, State } from '../types';
 import { History, snapshotCommand } from './history';
 import type { Command } from './history';
+import { getRelevesStore } from './releves-store';
+import type { RelevesStore, StoreSnapshot } from './releves-store';
 
 type ToolMode = 'measureMode' | 'areaMeasureMode' | 'flatnessMeasureMode' | 'volumeMeasureMode' | 'pointMode' | 'sectionMode';
 
@@ -399,6 +401,13 @@ class ToolToast {
 
 // ── Contexte ──
 
+// Photographie d'un geste : l'état de l'outil et le carnet (lot C) ; un
+// outil écrit son relevé terminé dans le carnet, annuler doit l'en retirer.
+type Capture<S> = { t: S; r: StoreSnapshot };
+
+// Propriétaire d'un geste : un outil, ou le panneau « Relevés ».
+type Owner = ToolMode | 'carnet';
+
 type ToolContext = {
     global: Global;
     history: History;
@@ -407,10 +416,17 @@ type ToolContext = {
     toast: ToolToast;
     isTouch: () => boolean;
     say: (key: string, params?: Record<string, string | number>) => string;
-    // Geste suivi par l'historique, par photographies de l'état de l'outil.
-    track: <S>(owner: ToolMode, label: string, snapshot: () => S, restore: (s: S) => void, mutate: () => void) => boolean;
+    releves: RelevesStore;
+    // Geste suivi par l'historique, par photographies de l'état de l'outil
+    // et du carnet.
+    track: <S>(owner: Owner, label: string, snapshot: () => S, restore: (s: S) => void, mutate: () => void) => boolean;
+    // Photographie et remise en place (glisser un sommet).
+    capture: <S>(snapshot: () => S) => Capture<S>;
+    reinstate: <S>(restore: (s: S) => void, s: Capture<S>) => void;
     // Ouvre un outil (et ferme les autres).
     openTool: (mode: ToolMode) => void;
+    // Ouvre le panneau « Relevés » (et ferme les outils).
+    openCarnet: () => void;
     undo: () => void;
     redo: () => void;
 };
@@ -423,6 +439,12 @@ const openTool = (state: State, mode: ToolMode) => {
     state[mode] = true;
 };
 
+const openCarnet = (state: State) => {
+    if (state.relevesMode) return;
+    closeTools(state);
+    state.relevesMode = true;
+};
+
 const initToolContext = (global: Global): ToolContext => {
     if (context) return context;
 
@@ -432,12 +454,14 @@ const initToolContext = (global: Global): ToolContext => {
     const hint = new ToolHint(ui, isTouch);
     const shell = new ToolShell(ui, () => closeTools(global.state));
     const toast = new ToolToast(ui);
+    const releves = getRelevesStore();
 
     // Défaire (ou refaire) un geste fait dans un outil fermé : on rouvre
     // d'abord l'outil, pour voir ce qui change.
     const replay = (command: Command | null, run: () => Command | null, key: string) => {
         if (!command) return;
         if (TOOL_MODES.includes(command.owner as ToolMode)) openTool(global.state, command.owner as ToolMode);
+        else if (command.owner === 'carnet') openCarnet(global.state);
         const done = run();
         if (done) hint.flash(say(key, { what: done.label }), 2500);
         global.app.renderNextFrame = true;
@@ -465,15 +489,28 @@ const initToolContext = (global: Global): ToolContext => {
         }
     });
 
-    const track = <S>(owner: ToolMode, label: string, snapshot: () => S, restore: (s: S) => void, mutate: () => void): boolean => {
+    // L'outil d'abord : sa photographie écrit son relevé terminé dans le
+    // carnet (synchronisation), le carnet ensuite.
+    const capture = <S>(snapshot: () => S): Capture<S> => {
+        const t = snapshot();
+        return { t, r: releves.snapshot() };
+    };
+
+    // Le carnet d'abord, puis l'outil, qui y retrouve son relevé.
+    const reinstate = <S>(restore: (s: S) => void, s: Capture<S>) => {
+        releves.restore(s.r);
+        restore(s.t);
+    };
+
+    const track = <S>(owner: Owner, label: string, snapshot: () => S, restore: (s: S) => void, mutate: () => void): boolean => {
         if (history.isReplaying) {
             mutate();
             return false;
         }
-        const before = snapshot();
+        const before = capture(snapshot);
         mutate();
-        const after = snapshot();
-        const command = snapshotCommand(label, owner, before, after, restore);
+        const after = capture(snapshot);
+        const command = snapshotCommand(label, owner, before, after, (s: Capture<S>) => reinstate(restore, s));
         if (command) history.push(command);
         return !!command;
     };
@@ -486,8 +523,12 @@ const initToolContext = (global: Global): ToolContext => {
         toast,
         isTouch,
         say: (key, params) => say(key, params, isTouch()),
+        releves,
         track,
+        capture,
+        reinstate,
         openTool: mode => openTool(global.state, mode),
+        openCarnet: () => openCarnet(global.state),
         undo,
         redo
     };
@@ -501,4 +542,4 @@ const getToolContext = (): ToolContext => {
 
 export { initToolContext, getToolContext, TOOL_MODES, say };
 
-export type { ToolContext, ToolMode, HintContent, ShellAction, ShellHeight };
+export type { ToolContext, ToolMode, Owner, Capture, HintContent, ShellAction, ShellHeight };

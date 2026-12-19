@@ -7,7 +7,7 @@ import { closeTools, findPointNear, worldToScreen } from './tool-utils';
 import { Aim, aimSettings, setLoupe } from './tools/aim';
 import type { AimRequest, AimResult } from './tools/aim';
 import { getToolContext } from './tools/context';
-import type { ToolMode } from './tools/context';
+import type { Capture, ToolMode } from './tools/context';
 import { TranslateGizmo } from './translate-gizmo';
 import type { GizmoAxis } from './translate-gizmo';
 import type { Global } from './types';
@@ -142,7 +142,7 @@ class ToolPointerHandler {
     private rightIsDown = false;
 
     // Photographie de l'outil au début d'un glisser, pour l'historique.
-    private dragBefore: unknown = null;
+    private dragBefore: Capture<unknown> | null = null;
 
     // Appui long du doigt (voir AIM_DELAY_MS).
     private aimTimer: ReturnType<typeof setTimeout> | null = null;
@@ -649,7 +649,7 @@ class ToolPointerHandler {
             this.dragPickPending = null;
             this.finishDragHistory();
         }
-        this.dragBefore = this.callbacks.snapshot();
+        this.dragBefore = getToolContext().capture(() => this.callbacks.snapshot());
         this.dragIndex = index;
         this.selectedIndex = index;
         this.activeAxis = null;
@@ -674,7 +674,7 @@ class ToolPointerHandler {
     }
 
     private startAxisDrag(points: Vec3[], index: number, axis: GizmoAxis, clientX: number, clientY: number) {
-        this.dragBefore = this.callbacks.snapshot();
+        this.dragBefore = getToolContext().capture(() => this.callbacks.snapshot());
         this.dragIndex = index;
         this.selectedIndex = index;
         this.activeAxis = axis;
@@ -849,13 +849,14 @@ class ToolPointerHandler {
         const before = this.dragBefore;
         this.dragBefore = null;
         const { owner, snapshot, restore } = this.callbacks;
-        const after = snapshot();
+        const ctx = getToolContext();
+        const after = ctx.capture(() => snapshot());
         if (JSON.stringify(before) !== JSON.stringify(after)) {
-            getToolContext().history.push({
-                label: getToolContext().say('history.point-moved'),
+            ctx.history.push({
+                label: ctx.say('history.point-moved'),
                 owner,
-                undo: () => restore(before),
-                redo: () => restore(after)
+                undo: () => ctx.reinstate(restore, before),
+                redo: () => ctx.reinstate(restore, after)
             });
         }
     }

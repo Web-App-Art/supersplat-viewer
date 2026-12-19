@@ -28,6 +28,7 @@ export function closeTools(state: State) {
     state.volumeMeasureMode = false;
     state.pointMode = false;
     state.sectionMode = false;
+    state.relevesMode = false;
 }
 
 // ── Calculs sur le nuage, partagés par la planéité et la coupe ──

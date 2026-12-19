@@ -891,3 +891,149 @@ export class PdfDialog {
         this.render();
     }
 }
+
+// ── Rapport du carnet de relevés (outils v2, lot C) ──
+
+// Ce que le carnet donne au rapport : textes déjà traduits, tableau des
+// relevés (une ligne par relevé), vue de la scène et planches des coupes.
+export interface RelevesReportInput {
+    title: string;              // « Rapport de relevés »
+    tableTitle: string;         // « Relevés »
+    tableMore: string;          // « Relevés (suite) »
+    columns: string[];          // Réf., Nom, Nature, Valeur, Détail
+    rows: string[][];
+    info: [string, string][];   // date, repère, unité, nombre…
+    note: string;               // pied de la première page
+    view: Blob | null;          // la scène telle qu'on la voit
+    sheets: PdfSheet[];         // planches des coupes calculées
+}
+
+const RELEVES_ROW = 6.5;
+const RELEVES_COLUMNS = [16, 0, 34, 30, 0];  // 0 : se partagent le reste (nom 40 %, détail 60 %)
+
+/**
+ * Rapport PDF du carnet : première page (vue de la scène, informations),
+ * tableau des relevés, puis une planche par coupe calculée.
+ *
+ * @param {RelevesReportInput} input - Textes, relevés, vue et planches.
+ * @param {PdfReportOptions} o - Format, échelle, client, projet…
+ * @returns {Promise<PdfReportResult>} Fichier, nombre de pages, coupes à une autre échelle que celle imposée.
+ */
+export const relevesReportPdf = async (input: RelevesReportInput, o: PdfReportOptions): Promise<PdfReportResult> => {
+    const doc = new PdfDocument({
+        title: `${input.title} — ${o.project}`,
+        author: 'Artlight',
+        subject: o.frameName,
+        creator: tr('creator'),
+        lang: o.locale,
+        date: o.date
+    });
+    const L = input.sheets[0]?.drawing.layers;
+    if (L) layerStyles(doc, L);
+    const ctx: Context = {
+        doc,
+        o,
+        paper: doc.layer(L ? L.title : 'Cartouche'),
+        shading: doc.axialShading([286.94, 544.5, 801.1, 544.5], LEAF_GRADIENT),
+        date: o.date.toLocaleDateString(o.locale, { day: '2-digit', month: '2-digit', year: 'numeric' }),
+        format: PAGES[o.format].name,
+        total: 0
+    };
+    const { w: W, h: H } = PAGES[o.format];
+    const cartH = cartoucheHeight(!!o.client);
+    const left = MARGIN, right = W - MARGIN;
+    const tableTop = H - MARGIN - 16, tableBottom = MARGIN + cartH + GAP;
+    const perPage = Math.max(1, Math.floor((tableTop - tableBottom) / RELEVES_ROW) - 1);
+    const tablePages = Math.max(1, Math.ceil(input.rows.length / perPage));
+    const plans = input.sheets.map(sheet => planSheet(sheet, o));
+    ctx.total = 1 + tablePages + plans.length;
+
+    const cartouche = (page: PdfPage, title: string, number: number) => drawCartouche(page, { x: W - MARGIN - CART_W, y: MARGIN, w: CART_W, h: cartH }, {
+        client: o.client,
+        project: o.project,
+        title,
+        subtitle: `${input.title}\n${o.frameName}`,
+        date: ctx.date,
+        scale: '—',
+        format: ctx.format,
+        page: `${number}/${ctx.total}`
+    }, ctx.shading);
+
+    // Première page : logo, titre, projet, informations, vue de la scène.
+    const view = input.view ? doc.jpeg(new Uint8Array(await input.view.arrayBuffer())) : null;
+    const first = doc.addPage(P(W), P(H));
+    doc.bookmark(input.title, first);
+    first.layer(ctx.paper, () => {
+        drawLogo(first, ctx.shading, left, H - MARGIN - 9, 20);
+        text(first, left, H - MARGIN - 14.5, 8, ADDRESS.join(' · '), { color: MUTED });
+        let y = H - MARGIN - 24;
+        text(first, left, y, 20, input.title, { bold: true });
+        y -= 9;
+        text(first, left, y, 13, o.project);
+        if (o.client) {
+            y -= 6.5;
+            text(first, left, y, 10, tr('cartouche.client', { client: o.client }), { color: TEXT });
+        }
+        input.info.forEach(([label, value], i) => {
+            const yy = H - MARGIN - 6 - i * 5;
+            text(first, right - 62, yy, 7.5, label, { color: MUTED });
+            const fitted = fitText(value, 7.5, 60, true);
+            text(first, right, yy, fitted.size, fitted.text, { bold: true, align: 'right' });
+        });
+        if (view) {
+            const top = H - MARGIN - 52, bottom = MARGIN + cartH + GAP;
+            const aw = right - left, ah = top - bottom;
+            let w = aw, h = w * view.height / view.width;
+            if (h > ah) {
+                h = ah;
+                w = h * view.width / view.height;
+            }
+            const x = left + (aw - w) / 2;
+            first.image(view, P(x), P(top - h), P(w), P(h));
+            first.stroke(FAINT, 0.2 * MM);
+            first.rect(P(x), P(top - h), P(w), P(h), 'S');
+        }
+        const note = fitText(input.note, 6.5, W - 2 * MARGIN - CART_W - GAP);
+        text(first, left, MARGIN + 1, note.size, note.text, { color: MUTED });
+        cartouche(first, input.title, 1);
+    });
+
+    // Tableau des relevés
+    const flex = right - left - RELEVES_COLUMNS.reduce((a, b) => a + b, 0);
+    const widths = RELEVES_COLUMNS.map((w, i) => (w || (i === 1 ? flex * 0.4 : flex * 0.6)));
+    const xs = widths.map((_, i) => left + widths.slice(0, i).reduce((a, b) => a + b, 0));
+    for (let p = 0; p < tablePages; p++) {
+        const page = doc.addPage(P(W), P(H));
+        if (p === 0) doc.bookmark(input.tableTitle, page);
+        page.layer(ctx.paper, () => {
+            let ty = tableTop;
+            text(page, left, ty + 4, 12, p === 0 ? input.tableTitle : input.tableMore, { bold: true });
+            page.stroke(RULE, 0.25 * MM);
+            page.line(P(left), P(ty), P(right), P(ty));
+            input.columns.forEach((label, i) => text(page, xs[i], ty - 4.2, 7, label, { bold: true, color: MUTED }));
+            ty -= RELEVES_ROW;
+            page.line(P(left), P(ty), P(right), P(ty));
+            page.stroke(FAINT, 0.15 * MM);
+            for (const row of input.rows.slice(p * perPage, (p + 1) * perPage)) {
+                const base = ty - 4.3;
+                for (let c = 0; c < row.length; c++) {
+                    const fitted = fitText(row[c], 8, widths[c] - 3, c === 0 || c === 3);
+                    text(page, xs[c], base, fitted.size, fitted.text, { bold: c === 0 || c === 3, color: c === 0 ? INK : TEXT });
+                }
+                ty -= RELEVES_ROW;
+                page.line(P(left), P(ty), P(right), P(ty));
+            }
+            cartouche(page, p === 0 ? input.tableTitle : input.tableMore, 2 + p);
+        });
+    }
+
+    // Planches des coupes
+    const thumbnails = await Promise.all(input.sheets.map(async sheet => (sheet.thumbnail ? new Uint8Array(await sheet.thumbnail.arrayBuffer()) : null)));
+    for (let i = 0; i < plans.length; i++) drawSheet(ctx, plans[i], thumbnails[i], 2 + tablePages + i);
+
+    return {
+        blob: await doc.toBlob(),
+        pages: ctx.total,
+        fallbacks: plans.filter(p => p.fallback).map(p => ({ title: p.sheet.title, scale: ratio(p.fit.denom) }))
+    };
+};

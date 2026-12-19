@@ -17,6 +17,10 @@ import {
 import type { FinestResult, LodUsage, Plane, SplatCenters, WindowResult } from './tool-utils';
 import { getToolContext } from './tools/context';
 import type { ToolContext } from './tools/context';
+import { setEditingReleve } from './tools/overlay';
+import type { ReleveZone } from './tools/releves-model';
+import { enregistrerOuverture } from './tools/releves-router';
+import { toTriple, toVec3, vueCourante } from './tools/releves-ui';
 import type { Global } from './types';
 
 type FlatnessMeasureState = 'idle' | 'placing' | 'closed';
@@ -305,6 +309,7 @@ const OWNER = 'flatnessMeasureMode';
 type FlatnessSnapshot = {
     state: FlatnessMeasureState;
     points: [number, number, number][];
+    id: string | null;
 };
 
 // Lissage gaussien d'une grille à trous (convolution normalisée, séparable) :
@@ -371,6 +376,12 @@ class FlatnessTool {
     private pointerHandler: ToolPointerHandler;
 
     private state: FlatnessMeasureState = 'idle';
+
+    // Relevé du carnet qui porte la zone fermée (lot C) : écrit à la
+    // fermeture, mis à jour quand le contour ou l'analyse change.
+    private releveId: string | null = null;
+
+    private lastSyncKey = '';
 
     private currentPoints: Vec3[] = [];
 
@@ -519,6 +530,7 @@ class FlatnessTool {
     private pointerMoveHandler: ((event: PointerEvent) => void) | null = null;
 
     constructor(global: Global) {
+        enregistrerOuverture(OWNER, r => r.type === 'zone' && this.openReleve(r));
         this.global = global;
         this.pointerHandler = new ToolPointerHandler(global, {
             owner: OWNER,
@@ -543,13 +555,16 @@ class FlatnessTool {
     // ── Historique ──
 
     private snapshot(): FlatnessSnapshot {
-        return { state: this.state, points: this.currentPoints.map(p => [p.x, p.y, p.z]) };
+        this.sync();
+        return { state: this.state, points: this.currentPoints.map(p => [p.x, p.y, p.z]), id: this.releveId };
     }
 
     private restore(s: FlatnessSnapshot) {
         this.resetAnalysis();
         this.currentPoints = s.points.map(p => new Vec3(p[0], p[1], p[2]));
         this.state = s.state;
+        this.releveId = s.id;
+        this.lastSyncKey = '';
         this.pointerHandler.reset();
         if (this.state === 'closed') {
             this.analyze();
@@ -559,6 +574,74 @@ class FlatnessTool {
         }
         this.updateHint();
         this.global.app.renderNextFrame = true;
+    }
+
+    // ── Carnet ──
+
+    // Écrit la zone fermée dans le carnet, avec les écarts de la dernière
+    // analyse. Une zone dont le relevé a été effacé ailleurs est lâchée.
+    private sync() {
+        const store = this.ctx.releves;
+        if (this.releveId && !store.isMine(this.releveId)) {
+            this.releveId = null;
+            this.lastSyncKey = '';
+            this.clearAll();
+            return;
+        }
+        if (this.state !== 'closed' || this.currentPoints.length < 3) return;
+        const points = this.currentPoints.map(toTriple);
+        const resultats: Record<string, number> = {};
+        if (this.stats) {
+            resultats.ecartMax = Math.max(-this.stats.hollow, this.stats.bump);
+            resultats.creux = this.stats.hollow;
+            resultats.bosse = this.stats.bump;
+            resultats.ecartType = this.stats.rms;
+            resultats.aire = this.stats.area;
+        }
+        if (this.rule?.status === 'ok') resultats.fleche = this.rule.worst;
+        const key = JSON.stringify([points, resultats]);
+        if (key === this.lastSyncKey && this.releveId) return;
+        const old = store.get(this.releveId);
+        const centre = points.reduce<[number, number, number]>((c, p) => [c[0] + p[0] / points.length, c[1] + p[1] / points.length, c[2] + p[2] / points.length], [0, 0, 0]);
+        const r = store.upsert({
+            id: this.releveId ?? undefined,
+            type: 'zone',
+            lecture: 'planeite',
+            points,
+            ouvertures: [],
+            resultats,
+            vue: old?.vue ?? vueCourante(this.global, centre)
+        });
+        this.releveId = r.id;
+        this.lastSyncKey = key;
+    }
+
+    // Rouvre une zone du carnet : son contour revient et l'analyse est
+    // refaite sur le détail chargé.
+    openReleve(r: ReleveZone) {
+        this.sync();
+        this.resetAnalysis();
+        this.releveId = r.id;
+        this.lastSyncKey = '';
+        this.currentPoints = r.points.map(toVec3);
+        this.state = 'closed';
+        this.pointerHandler.reset();
+        if (this.active) {
+            this.analyze();
+            this.showPanel();
+            this.updateHint();
+        }
+        this.global.app.renderNextFrame = true;
+    }
+
+    // La zone reste dans le carnet ; une nouvelle commence.
+    private startNewZone() {
+        this.pointerHandler.track(this.ctx.say('history.zone-new'), () => {
+            this.sync();
+            this.releveId = null;
+            this.lastSyncKey = '';
+            this.clearAll();
+        });
     }
 
     // Le prochain clic fermerait-il la zone (près du premier sommet) ?
@@ -630,6 +713,8 @@ class FlatnessTool {
 
         this.updateHandler = () => {
             this.syncFromPoints();
+            if (!this.pointerHandler.isDragging) this.sync();
+            setEditingReleve(OWNER, this.releveId);
             this.render();
         };
         app.on('update', this.updateHandler);
@@ -653,6 +738,8 @@ class FlatnessTool {
             this.pointerMoveHandler = null;
         }
 
+        this.sync();
+        setEditingReleve(OWNER, null);
         this.active = false;
         this.pointerHandler.deactivate();
         this.cancelRecompute();
@@ -709,6 +796,7 @@ class FlatnessTool {
     private closePolygon() {
         this.state = 'closed';
         this.analyze();
+        this.sync();
         this.showPanel();
         this.updateHint();
         this.global.app.renderNextFrame = true;
@@ -721,7 +809,11 @@ class FlatnessTool {
         this.global.app.renderNextFrame = true;
     }
 
+    // Abandonne la zone ; une zone fermée (« Effacer ») quitte le carnet.
     private clearAll() {
+        if (this.releveId) this.ctx.releves.remove(this.releveId);
+        this.releveId = null;
+        this.lastSyncKey = '';
         this.resetAnalysis();
         this.currentPoints = [];
         this.state = 'idle';
@@ -1862,6 +1954,7 @@ class FlatnessTool {
         this.probeMarker = null;
         this.ruleResults = null;
         ctx.shell.setActions(OWNER, [
+            { label: tr('new-zone'), onClick: () => this.startNewZone() },
             { label: ctx.say('shell.clear'), onClick: () => this.clearFromButton() }
         ]);
         ctx.shell.suggest('half');
