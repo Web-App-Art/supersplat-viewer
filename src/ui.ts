@@ -9,6 +9,7 @@ import { AUTO_STANDARD_STEP, effectiveQuality } from './quality'; // ARTLIGHT (T
 import type { Annotation } from './settings';
 import { translator } from './tool-panel';
 import { isToolActive } from './tool-utils';
+import { aimSettings, onAimSettingsChange, setLoupe, setSnapping } from './tools/aim';
 import { initToolContext, TOOL_MODES } from './tools/context';
 import type { ToolMode } from './tools/context';
 import { getLengthUnit, onLengthUnitChange, setLengthUnit } from './tools/unit-setting';
@@ -274,7 +275,7 @@ const initUI = (global: Global) => {
         'joystickBase', 'joystick',
         'desktopShowCollisionHelp',
         // ARTLIGHT
-        'navMenu', 'navBar', 'sideGroups', 'toolDock', 'toolUndo', 'phoneTop', 'phoneUndo', 'phoneMenu', 'phoneHelp', 'unitsChoices',
+        'navMenu', 'navBar', 'sideGroups', 'toolDock', 'toolUndo', 'phoneTop', 'phoneUndo', 'phoneMenu', 'phoneHelp', 'unitsChoices', 'loupeRow', 'loupeCheck', 'snapRow', 'snapCheck',
         'qualityMenu', 'qualityBadge', 'qualityBar', 'qualityStatus', 'qualityChoices', 'qualityHelp', 'qualityHint',
         'collisionRow', 'collisionCheck',
         'pointEdgesRow', 'pointEdgesCheck',
@@ -1160,6 +1161,16 @@ const initUI = (global: Global) => {
         global.app.renderNextFrame = true;
     });
     renderUnits();
+
+    // Réglages > Loupe et Accrochage (lot B), gardés sur l'appareil.
+    const renderAim = () => {
+        dom.loupeCheck.classList.toggle('active', aimSettings.loupe);
+        dom.snapCheck.classList.toggle('active', aimSettings.snapping);
+    };
+    dom.loupeRow.addEventListener('click', () => setLoupe(!aimSettings.loupe));
+    dom.snapRow.addEventListener('click', () => setSnapping(!aimSettings.snapping));
+    onAimSettingsChange(renderAim);
+    renderAim();
 
     // ARTLIGHT (TKT-228): bascule Splats / Nuage de points. La page est
     // rechargée avec l'autre contenu (voir content-mode.ts).

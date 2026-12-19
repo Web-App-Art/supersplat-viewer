@@ -537,6 +537,19 @@ const fitPlaneNormal = (points: Vec3[], toCamera: Vec3, outNormal: Vec3): boolea
     return true;
 };
 
+// ARTLIGHT (outils v2, lot B) : voisinage du curseur pour l'accrochage.
+const PATCH_WORLD_RADIUS = 0.2;
+const PATCH_MIN_PX = 12;
+const PATCH_MAX_PX = 48;
+const PATCH_DENSE_PX = 24;
+
+type PickPatch = {
+    center: Vec3;
+    points: Vec3[];
+    pixelRadius: number;
+    cameraPosition: Vec3;
+};
+
 class Picker {
     pick: (x: number, y: number) => Promise<Vec3 | null>;
 
@@ -553,6 +566,9 @@ class Picker {
      * tester l'occultation de tous les repères des équipements.
      */
     pickCoarse: (x: number, y: number) => Promise<Vec3 | null>;
+
+    /** ARTLIGHT (outils v2, lot B) : voisinage du point visé, pour l'accrochage. */
+    pickPatch: (x: number, y: number, worldRadius?: number) => Promise<PickPatch | null>;
 
     constructor(app: AppBase, camera: Entity) {
         const { graphicsDevice } = app;
@@ -678,7 +694,11 @@ class Picker {
             return snapshot;
         };
 
-        const readRasterBlock = async (
+        // ARTLIGHT (outils v2, lot B) : lecture d'un bloc de pixels dans une
+        // cible donnée (la passe principale ou la passe d'affinage).
+        const readBlock = async (
+            buffer: Texture,
+            target: RenderTarget,
             blockX: number,
             blockY: number,
             blockWidth: number,
@@ -687,10 +707,10 @@ class Picker {
             viewportHeight: number,
             pickCamera: PickCameraSnapshot
         ) => {
-            const texY = graphicsDevice.isWebGL2 ? accumTarget.height - blockY - blockHeight : blockY;
+            const texY = graphicsDevice.isWebGL2 ? target.height - blockY - blockHeight : blockY;
 
-            const pixels = await accumBuffer.read(blockX, texY, blockWidth, blockHeight, {
-                renderTarget: accumTarget,
+            const pixels = await buffer.read(blockX, texY, blockWidth, blockHeight, {
+                renderTarget: target,
                 immediate: true
             }) as Float32Array | Uint16Array;
 
@@ -716,6 +736,16 @@ class Picker {
             };
         };
 
+        const readRasterBlock = (
+            blockX: number,
+            blockY: number,
+            blockWidth: number,
+            blockHeight: number,
+            viewportWidth: number,
+            viewportHeight: number,
+            pickCamera: PickCameraSnapshot
+        ) => readBlock(accumBuffer, accumTarget, blockX, blockY, blockWidth, blockHeight, viewportWidth, viewportHeight, pickCamera);
+
         const ensureRendered = (
             width: number,
             height: number,
@@ -740,8 +770,10 @@ class Picker {
 
         // Relance une passe dont near/far encadrent `coarse`, puis relit le
         // pixel. Retourne null si la passe ne donne rien d'exploitable.
-        const refinePosition = async (coarse: PickPosition): Promise<Vec3 | null> => {
-            const { screenX, screenY, width, height } = coarse;
+        // Passe d'affinage autour de la profondeur de `coarse` : rend la
+        // caméra de cette passe, ou null.
+        const renderRefinePass = (coarse: PickPosition): PickCameraSnapshot | null => {
+            const { width, height } = coarse;
             const cam = camera.camera;
             const worldLayer = app.scene.layers.getLayerByName('World');
             if (!worldLayer || coarse.camera.projection === PROJECTION_ORTHOGRAPHIC) {
@@ -773,6 +805,15 @@ class Picker {
             } finally {
                 cam.nearClip = prevNear;
                 cam.farClip = prevFar;
+            }
+            return refineCamera;
+        };
+
+        const refinePosition = async (coarse: PickPosition): Promise<Vec3 | null> => {
+            const { screenX, screenY, width, height } = coarse;
+            const refineCamera = renderRefinePass(coarse);
+            if (!refineCamera || !refine) {
+                return null;
             }
 
             const pixels = await readTexture<Float32Array | Uint16Array>(refine.buffer, screenX, screenY, refine.target);
@@ -920,6 +961,56 @@ class Picker {
             };
         };
 
+        // ARTLIGHT (outils v2, lot B) : points du monde d'un carré de pixels
+        // autour de (x, y), pour l'accrochage aux angles et aux arêtes. Le
+        // rayon couvre `worldRadius` à la profondeur visée, borné entre 12 et
+        // 48 px ; au-delà de 24 px, un pixel sur deux. En 16F, le bloc est
+        // relu dans une passe d'affinage autour du point visé.
+        const pickPatch = async (x: number, y: number, worldRadius: number): Promise<PickPatch | null> => {
+            const sample = prepareSample(x, y);
+            if (!sample) {
+                return null;
+            }
+            const { width, height, screenX, screenY, pickCamera } = sample;
+            const R = PATCH_MAX_PX;
+            const blockX = Math.max(0, screenX - R);
+            const blockY = Math.max(0, screenY - R);
+            const blockWidth = Math.min(width - 1, screenX + R) - blockX + 1;
+            const blockHeight = Math.min(height - 1, screenY + R) - blockY + 1;
+            let block = await readRasterBlock(blockX, blockY, blockWidth, blockHeight, width, height, pickCamera);
+            let center = block(screenX, screenY);
+            if (!center) {
+                return null;
+            }
+            if (!useFloat32) {
+                const refineCamera = renderRefinePass({ position: center, camera: pickCamera, screenX, screenY, width, height });
+                if (refineCamera && refine) {
+                    const refined = await readBlock(refine.buffer, refine.target, blockX, blockY, blockWidth, blockHeight, width, height, refineCamera);
+                    const c = refined(screenX, screenY);
+                    if (c) {
+                        block = refined;
+                        center = c;
+                    }
+                }
+            }
+
+            const r = Math.round(Math.max(PATCH_MIN_PX, Math.min(PATCH_MAX_PX,
+                worldRadiusToPixelRadius(pickCamera, center, height, worldRadius))));
+            const points: Vec3[] = [];
+            for (let dy = -r; dy <= r; dy++) {
+                for (let dx = -r; dx <= r; dx++) {
+                    if (Math.max(Math.abs(dx), Math.abs(dy)) > PATCH_DENSE_PX && ((dx & 1) || (dy & 1))) continue;
+                    const px = screenX + dx, py = screenY + dy;
+                    if (px < 0 || py < 0 || px >= width || py >= height) continue;
+                    const p = block(px, py);
+                    if (p) points.push(p);
+                }
+            }
+            return { center, points, pixelRadius: r, cameraPosition: pickCamera.position.clone() };
+        };
+
+        this.pickPatch = (x: number, y: number, worldRadius = PATCH_WORLD_RADIUS) => serializePick(() => pickPatch(x, y, worldRadius));
+
         this.highPrecision = useFloat32;
 
         this.pick = (x: number, y: number) => serializePick(() => pick(x, y));
@@ -945,6 +1036,6 @@ class Picker {
     }
 }
 
-export type { PickSurface, PickCameraSnapshot };
+export type { PickSurface, PickCameraSnapshot, PickPatch };
 // ARTLIGHT (TKT-282) : createPickCameraSnapshot sert aussi au rendu stochastique (src/render).
 export { Picker, getWorldPoint, captureCameraSnapshot, createPickCameraSnapshot };

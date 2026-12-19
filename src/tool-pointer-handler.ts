@@ -3,7 +3,9 @@ import type { Entity } from 'playcanvas';
 
 import { TAP_EPSILON } from './input/shared';
 import { Picker } from './picker';
-import { closeTools, findPointNear } from './tool-utils';
+import { closeTools, findPointNear, worldToScreen } from './tool-utils';
+import { Aim, aimSettings, setLoupe } from './tools/aim';
+import type { AimRequest, AimResult } from './tools/aim';
 import { getToolContext } from './tools/context';
 import type { ToolMode } from './tools/context';
 import { TranslateGizmo } from './translate-gizmo';
@@ -13,10 +15,26 @@ import type { Global } from './types';
 // ARTLIGHT (outils v2, lot A) : un outil dit s'il a un tracé en cours (clic
 // droit court : retirer son dernier point ; Échap : l'abandonner), et donne
 // une photographie de son état pour l'historique commun (Ctrl+Z).
+//
+// Lot B : le point posé est un point visé (aim.ts) : accroché à un point
+// déjà posé, un angle, une arête, ou contraint par Maj. `getSnapPoints` dit
+// les sommets visibles auxquels s'accrocher, `getAnchor` le point précédent.
 export interface ToolPointerCallbacks {
     owner: ToolMode;
-    onCanvasClick(pos: Vec3, clientX: number, clientY: number): void;
+    onCanvasClick(pos: Vec3, clientX: number, clientY: number, aim?: AimResult): void;
     getDraggablePoints(): Vec3[];
+    getSnapPoints?(): Vec3[];
+    getAnchor?(): Vec3 | null;
+    // L'outil attend un point (loupe et accrochage au survol) ; vrai par défaut.
+    wantsPoint?(): boolean;
+    // Seulement la surface et sa normale (mesure d'angle).
+    surfaceOnly?(): boolean;
+    // Les sommets glissés se reposent sur la surface (mesure, surface,
+    // planéité, point). Sans lui, ils glissent dans le plan face à la caméra
+    // (poignées de la boîte de cubature et de la coupe).
+    dragOnSurface?(): boolean;
+    // Un sommet glissé a été reposé sur la surface.
+    onPointDragged?(index: number, aim: AimResult): void;
     isTracing(): boolean;
     removeLastPoint(): void;
     abandonTracing(): void;
@@ -50,11 +68,10 @@ const UI_SELECTOR = [
 const GRAB_RADIUS_SQ_MOUSE = 400;
 const GRAB_RADIUS_SQ_TOUCH = 484;
 
-// Appui long du doigt : au bout de 250 ms sans bouger, un réticule apparaît
-// au-dessus du doigt (jamais dessous, où le doigt le cacherait) ; on glisse
-// pour viser, on relâche pour poser. La loupe du lot B le remplacera.
+// Appui long du doigt : au bout de 250 ms sans bouger, la loupe apparaît
+// au-dessus du doigt (lot B) et montre, grossi, le point sous le doigt ; on
+// glisse pour viser, on relâche pour poser.
 const AIM_DELAY_MS = 250;
-const AIM_OFFSET_PX = 110;
 const AIM_MOVE_CANCEL_PX = 10;
 
 // ARTLIGHT (TKT-224) : sans float32 blendable, le picking passe en 16F avec
@@ -100,6 +117,12 @@ class ToolPointerHandler {
 
     private dragIndex = -1;
 
+    // Sommet lâché dont le dernier pointage de surface est encore en route.
+    private settleIndex = -1;
+
+    // Un pointage de surface attend l'image suivante.
+    private dragPickScheduled = false;
+
     private dragPlaneNormal = new Vec3();
 
     private dragPlanePoint = new Vec3();
@@ -134,7 +157,22 @@ class ToolPointerHandler {
 
     private touches = new Set<number>();
 
-    private reticle: HTMLDivElement | null = null;
+    // Lot B : visée, touches Maj et Alt, glisser le long de la surface.
+    private aim: Aim;
+
+    private shift = false;
+
+    private alt = false;
+
+    private dragScreenOffset = { x: 0, y: 0 };
+
+    private dragPickBusy = false;
+
+    private dragPickPending: { x: number, y: number } | null = null;
+
+    private dragAlongPlane = false;
+
+    private _onModifierKey: ((e: KeyboardEvent) => void) | null = null;
 
     private _onAimMove: ((e: PointerEvent) => void) | null = null;
 
@@ -164,6 +202,47 @@ class ToolPointerHandler {
         this.global = global;
         this.picker = new Picker(global.app, global.camera);
         this.callbacks = callbacks;
+        this.aim = new Aim(global, this.picker);
+    }
+
+    // Point visé au repos du pointeur (aperçu du tracé), ou null.
+    get preview(): AimResult | null {
+        return this.aim.preview;
+    }
+
+    private aimRequest(clientX: number, clientY: number, touch: boolean, excludeIndex?: number): AimRequest {
+        const cb = this.callbacks;
+        return {
+            clientX,
+            clientY,
+            touch,
+            snapPoints: cb.getSnapPoints?.() ?? cb.getDraggablePoints(),
+            anchor: cb.getAnchor?.() ?? null,
+            shift: this.shift,
+            alt: this.alt,
+            surfaceOnly: cb.surfaceOnly?.() ?? false,
+            excludeIndex
+        };
+    }
+
+    private say = (key: string) => getToolContext().say(key);
+
+    private overUi(event: PointerEvent): boolean {
+        const appCanvas = this.global.app.graphicsDevice.canvas as HTMLCanvasElement;
+        const rect = appCanvas.getBoundingClientRect();
+        const overCanvas = event.clientX >= rect.left && event.clientX <= rect.right &&
+                           event.clientY >= rect.top && event.clientY <= rect.bottom;
+        return !overCanvas || (event.target !== appCanvas && !!(event.target as HTMLElement)?.closest?.(UI_SELECTOR));
+    }
+
+    // Survol : loupe et repère d'accrochage tant que l'outil attend un point
+    // et que la vue ne tourne pas.
+    private hoverAt(clientX: number, clientY: number) {
+        if (this.callbacks.wantsPoint?.() === false) {
+            this.aim.hideHover();
+            return;
+        }
+        this.aim.hover(this.aimRequest(clientX, clientY, false), this.say);
     }
 
     // Geste suivi par l'historique commun : photographie avant, geste,
@@ -206,6 +285,8 @@ class ToolPointerHandler {
             if (this.touches.size > 1) this.cancelAim();
 
             if (event.button !== 0) return;
+            this.shift = event.shiftKey;
+            this.alt = event.altKey;
 
             // Accept clicks on the canvas or on transparent overlays above it
             const rect = appCanvas.getBoundingClientRect();
@@ -250,6 +331,17 @@ class ToolPointerHandler {
         this._onDocumentPointerMove = (event: PointerEvent) => {
             this.mouseX = event.clientX;
             this.mouseY = event.clientY;
+            this.shift = event.shiftKey;
+            this.alt = event.altKey;
+
+            // Loupe et accrochage au survol de la souris ; cachés quand la
+            // vue tourne (bouton enfoncé) ou au-dessus de l'interface.
+            if (event.pointerType !== 'touch' && this.dragIndex < 0) {
+                const moved = this.isDown && Math.abs(event.clientX - this.downX) + Math.abs(event.clientY - this.downY) >= TAP_EPSILON;
+                if (event.buttons !== 0 && (moved || !this.isDown)) this.aim.hideHover();
+                else if (event.buttons === 0 && !this.overUi(event)) this.hoverAt(event.clientX, event.clientY);
+                else if (event.buttons === 0) this.aim.hideHover();
+            }
 
             if (this.dragIndex >= 0) {
                 const points = this.callbacks.getDraggablePoints();
@@ -400,6 +492,26 @@ class ToolPointerHandler {
             }
         };
         document.addEventListener('keydown', this._keyHandler);
+
+        // Lot B : Maj (d'aplomb, à plat) et Alt (sans accrochage) se lisent
+        // aussi au clavier, sans bouger la souris ; L montre ou cache la loupe.
+        this._onModifierKey = (event: KeyboardEvent) => {
+            const target = event.target as HTMLElement | null;
+            if (target?.closest?.('input, textarea, select, [contenteditable]')) return;
+            if (event.type === 'keydown' && !event.repeat && (event.key === 'l' || event.key === 'L') &&
+                !event.ctrlKey && !event.metaKey && !event.altKey) {
+                setLoupe(!aimSettings.loupe);
+            }
+            if (event.key !== 'Shift' && event.key !== 'Alt' && event.key !== 'l' && event.key !== 'L') return;
+            if (event.key === 'Alt') event.preventDefault();
+            const shift = event.shiftKey, alt = event.altKey;
+            if (shift === this.shift && alt === this.alt && event.key !== 'l' && event.key !== 'L') return;
+            this.shift = shift;
+            this.alt = alt;
+            if (this.dragIndex < 0 && !this.isDown && !this.aiming) this.hoverAt(this.mouseX, this.mouseY);
+        };
+        document.addEventListener('keydown', this._onModifierKey);
+        document.addEventListener('keyup', this._onModifierKey);
     }
 
     deactivate() {
@@ -428,6 +540,11 @@ class ToolPointerHandler {
             document.removeEventListener('keydown', this._keyHandler);
             this._keyHandler = null;
         }
+        if (this._onModifierKey) {
+            document.removeEventListener('keydown', this._onModifierKey);
+            document.removeEventListener('keyup', this._onModifierKey);
+            this._onModifierKey = null;
+        }
         if (this._onPointerLockChange) {
             document.removeEventListener('pointerlockchange', this._onPointerLockChange);
             this._onPointerLockChange = null;
@@ -441,7 +558,10 @@ class ToolPointerHandler {
             this._onPointerCancel = null;
         }
         this.cancelAim();
+        this.aim.hideHover();
         this.touches.clear();
+        this.settleIndex = -1;
+        this.dragPickPending = null;
         this.finishDragHistory();
 
         appCanvas.style.cursor = this._savedCursor;
@@ -487,10 +607,13 @@ class ToolPointerHandler {
         const y = (clientY - rect.top) / rect.height;
 
         const session = this.session;
-        this.picker.pick(x, y).then((pos) => {
-            if (!pos || session !== this.session) return;
+        const touch = this.global.state.inputMode === 'touch';
+        if (x < 0 || x > 1 || y < 0 || y > 1) return;
+        this.aim.resolve(this.aimRequest(clientX, clientY, touch)).then((result) => {
+            if (!result || session !== this.session) return;
             const label = this.callbacks.clickLabel?.() ?? getToolContext().say('history.point-added');
-            this.track(label, () => this.callbacks.onCanvasClick(pos, clientX, clientY));
+            this.track(label, () => this.callbacks.onCanvasClick(result.position.clone(), clientX, clientY, result));
+            if (!touch) this.hoverAt(clientX, clientY);
         });
     }
 
@@ -505,28 +628,27 @@ class ToolPointerHandler {
         }, AIM_DELAY_MS);
     }
 
+    // Le point visé est sous le doigt ; la loupe le montre, grossi, au-dessus.
     private moveAim(fingerX: number, fingerY: number) {
         this.aimX = fingerX;
-        this.aimY = Math.max(12, fingerY - AIM_OFFSET_PX);
-        if (!this.reticle) {
-            this.reticle = document.createElement('div');
-            this.reticle.className = 'tool-aim';
-            document.getElementById('ui')?.appendChild(this.reticle);
-        }
-        this.reticle.style.left = `${this.aimX}px`;
-        this.reticle.style.top = `${this.aimY}px`;
+        this.aimY = fingerY;
+        this.aim.hover(this.aimRequest(fingerX, fingerY, true), this.say);
     }
 
     private cancelAim() {
         if (this.aimTimer) clearTimeout(this.aimTimer);
         this.aimTimer = null;
+        if (this.aiming) this.aim.hideHover();
         this.aiming = false;
         this.aimPointerId = -1;
-        this.reticle?.remove();
-        this.reticle = null;
     }
 
     private startDrag(points: Vec3[], index: number, clientX: number, clientY: number) {
+        if (this.settleIndex >= 0) {
+            this.settleIndex = -1;
+            this.dragPickPending = null;
+            this.finishDragHistory();
+        }
         this.dragBefore = this.callbacks.snapshot();
         this.dragIndex = index;
         this.selectedIndex = index;
@@ -536,6 +658,12 @@ class ToolPointerHandler {
         const camera = this.global.camera;
         this.dragPlaneNormal.copy(camera.forward);
         this.dragPlanePoint.copy(points[index]);
+
+        // Lot B : le point glissé se repose sur la surface, à l'endroit visé
+        // décalé comme au moment de la prise (il ne saute pas sous le doigt).
+        const s = worldToScreen(camera, points[index]);
+        this.dragScreenOffset = s.behind ? { x: 0, y: 0 } : { x: s.x - clientX, y: s.y - clientY };
+        this.dragPickPending = null;
 
         // Compute grab offset so the point doesn't jump on first move
         this.dragGrabOffset.set(0, 0, 0);
@@ -570,6 +698,27 @@ class ToolPointerHandler {
     private updateDrag(points: Vec3[], clientX: number, clientY: number) {
         if (this.dragIndex < 0 || this.dragIndex >= points.length) return;
 
+        // Alt : l'ancien glisser, dans le plan face à la caméra.
+        if (!this.alt && this.callbacks.dragOnSurface?.()) {
+            if (this.dragAlongPlane) {
+                // Reprise de la surface : nouveau décalage de prise.
+                const s = worldToScreen(this.global.camera, points[this.dragIndex]);
+                this.dragScreenOffset = s.behind ? { x: 0, y: 0 } : { x: s.x - clientX, y: s.y - clientY };
+                this.dragAlongPlane = false;
+            }
+            this.surfaceDrag(clientX + this.dragScreenOffset.x, clientY + this.dragScreenOffset.y);
+            return;
+        }
+        if (!this.dragAlongPlane) {
+            this.dragAlongPlane = true;
+            this.dragPlaneNormal.copy(this.global.camera.forward);
+            this.dragPlanePoint.copy(points[this.dragIndex]);
+            const hit = this.rayPlaneHit(clientX, clientY);
+            this.dragGrabOffset.set(0, 0, 0);
+            if (hit) this.dragGrabOffset.sub2(hit, points[this.dragIndex]);
+        }
+        this.aim.hideHover();
+
         const hitPos = this.rayPlaneHit(clientX, clientY);
         if (!hitPos) return;
 
@@ -597,6 +746,55 @@ class ToolPointerHandler {
         this.global.app.renderNextFrame = true;
     }
 
+    // Un pointage à la fois : la position la plus récente attend la fin du
+    // précédent (au plus un par image, le picking étant lui-même sérialisé).
+    private surfaceDrag(x: number, y: number) {
+        if (this.dragPickBusy || this.dragPickScheduled) {
+            this.dragPickPending = { x, y };
+            return;
+        }
+        this.dragPickBusy = true;
+        const index = this.dragIndex;
+        const session = this.session;
+        const touch = this.global.state.inputMode === 'touch';
+        const req = this.aimRequest(x, y, touch, index);
+        const live = () => this.dragIndex === index || this.settleIndex === index;
+        this.aim.resolve(req).then((result) => {
+            this.dragPickBusy = false;
+            if (session !== this.session || !live() || this.alt) {
+                this.settled(index);
+                return;
+            }
+            if (result) {
+                const points = this.callbacks.getDraggablePoints();
+                if (index < points.length) {
+                    points[index].copy(result.position);
+                    this.callbacks.onPointDragged?.(index, result);
+                    this.global.app.renderNextFrame = true;
+                }
+            }
+            if (this.dragIndex === index) this.aim.showResult(result, req, this.say);
+            if (this.dragPickPending) {
+                // Le suivant part à l'image d'après, avec la position la plus
+                // récente (celle du lâcher, s'il a eu lieu entre-temps).
+                this.dragPickScheduled = true;
+                requestAnimationFrame(() => {
+                    this.dragPickScheduled = false;
+                    const next = this.dragPickPending;
+                    this.dragPickPending = null;
+                    if (next && live()) this.surfaceDrag(next.x, next.y);
+                    else this.settled(index);
+                });
+            } else {
+                this.settled(index);
+            }
+        }, () => {
+            this.dragPickBusy = false;
+            this.dragPickPending = null;
+            this.settled(index);
+        });
+    }
+
     private rayPlaneHit(clientX: number, clientY: number): Vec3 | null {
         const { app, camera } = this.global;
         const appCanvas = app.graphicsDevice.canvas as HTMLCanvasElement;
@@ -622,8 +820,26 @@ class ToolPointerHandler {
     }
 
     private stopDrag() {
+        const index = this.dragIndex;
         this.dragIndex = -1;
         this.activeAxis = null;
+        this.dragAlongPlane = false;
+        this.aim.hideHover();
+        // Le pointage de l'endroit où l'on a lâché n'est pas encore revenu :
+        // il pose le point, puis le geste s'empile.
+        if (index >= 0 && (this.dragPickBusy || this.dragPickScheduled || this.dragPickPending)) {
+            this.settleIndex = index;
+            return;
+        }
+        this.dragPickPending = null;
+        this.finishDragHistory();
+    }
+
+    // Fin d'un glisser sur la surface, une fois le dernier pointage revenu.
+    private settled(index: number) {
+        if (this.settleIndex !== index) return;
+        this.settleIndex = -1;
+        this.aim.hideHover();
         this.finishDragHistory();
     }
 
