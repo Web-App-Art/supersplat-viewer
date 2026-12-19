@@ -3886,6 +3886,36 @@ $phone-bar: 64px;
     }
 }
 
+// ARTLIGHT (outils v2, lot C) : le nombre de relevés sur le bouton « Relevés ».
+.dockReleves {
+    position: relative;
+
+    > .dockBadge {
+        position: absolute;
+        top: 2px;
+        right: 6px;
+        min-width: 16px;
+        height: 16px;
+        padding: 0 4px;
+        border-radius: 8px;
+        font-size: 10px;
+        font-weight: 600;
+        line-height: 16px;
+        text-align: center;
+        color: #18181b;
+        background: $tool-accent;
+
+        &.hidden {
+            display: none;
+        }
+    }
+
+    &.active > .dockBadge {
+        color: $tool-accent;
+        background: #18181b;
+    }
+}
+
 // Sous 1 100 px, les libellés disparaissent : l'infobulle prend le relais.
 @media (max-width: 1099px) {
     .dockTool {
@@ -4293,6 +4323,94 @@ $phone-bar: 64px;
             background: rgba(white, 0.12);
         }
     }
+}
+
+// ARTLIGHT (outils v2, lot C) : panneau « Relevés ».
+.carnet-list {
+    margin-top: 6px;
+}
+
+.carnet-row {
+    gap: 4px;
+    padding: 0 2px;
+
+    &.hidden-releve .carnet-main {
+        opacity: 0.45;
+    }
+
+    .carnet-main {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        align-items: baseline;
+        gap: 8px;
+        padding: 6px 2px;
+        border: 0;
+        font: inherit;
+        text-align: left;
+        color: $tool-text;
+        background: none;
+        cursor: pointer;
+    }
+
+    .carnet-head {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        gap: 6px;
+        overflow: hidden;
+        white-space: nowrap;
+    }
+
+    .carnet-ref {
+        flex: none;
+        font-weight: 600;
+        color: $tool-text-strong;
+    }
+
+    .carnet-name {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        color: $tool-text-muted;
+    }
+
+    .carnet-value {
+        flex: none;
+        max-width: 55%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-variant-numeric: tabular-nums;
+        color: $tool-text-strong;
+    }
+
+    .carnet-rename {
+        flex: 1;
+        min-width: 0;
+        height: 26px;
+        padding: 0 6px;
+        border: 1px solid $tool-accent;
+        border-radius: 5px;
+        font: inherit;
+        color: $tool-text-strong;
+        background: rgba(black, 0.3);
+    }
+
+    .tool-icon-btn {
+        width: 28px;
+        height: 28px;
+    }
+}
+
+.carnet-group-actions {
+    margin: 2px 0 4px;
+}
+
+.carnet-outputs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
 }
 
 // ── Téléphone en portrait : barre des six outils en bas, colonne de

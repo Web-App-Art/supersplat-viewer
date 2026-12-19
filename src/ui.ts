@@ -287,6 +287,7 @@ const initUI = (global: Global) => {
         'flatnessMeasure',
         'volumeMeasure',
         'pointXYZ',
+        'releves', 'relevesCount',
         'section',
         'contentMode',
         'tooltip',
@@ -1114,6 +1115,7 @@ const initUI = (global: Global) => {
                 for (const other of TOOL_MODES) {
                     if (other !== mode) state[other] = false;
                 }
+                state.relevesMode = false;
             }
             state[mode] = open;
         });
@@ -1123,6 +1125,37 @@ const initUI = (global: Global) => {
             updateToolOpen();
             if (value) showUI();
         });
+    }
+
+    // ARTLIGHT (outils v2, lot C) : le panneau « Relevés », à part des
+    // outils (il ne prend pas le clic dans la scène), et le nombre de
+    // relevés de l'appareil sur son bouton.
+    {
+        const button = dom.releves;
+        const label = button.querySelector('.dockLabel')?.textContent ?? '';
+        button.setAttribute('aria-label', label);
+        button.setAttribute('aria-pressed', 'false');
+        button.addEventListener('click', () => {
+            closeMenus();
+            setPhoneMenu(false);
+            if (state.relevesMode) {
+                state.relevesMode = false;
+            } else {
+                tools.openCarnet();
+            }
+        });
+        events.on('relevesMode:changed', (value: boolean) => {
+            button.classList.toggle('active', value);
+            button.setAttribute('aria-pressed', String(value));
+            if (value) showUI();
+        });
+        const updateCount = () => {
+            const n = tools.releves.all().length;
+            dom.relevesCount.textContent = n > 99 ? '99+' : String(n);
+            dom.relevesCount.classList.toggle('hidden', n === 0);
+        };
+        tools.releves.on(updateCount);
+        updateCount();
     }
 
     // Annuler : grisé quand il n'y a rien à annuler ; au téléphone, le bouton
@@ -1236,6 +1269,7 @@ const initUI = (global: Global) => {
         const button = toolButtons[mode];
         tooltip.register(button, button.getAttribute('aria-label') ?? '', 'top');
     }
+    tooltip.register(dom.releves, dom.releves.getAttribute('aria-label') ?? '', 'top');
     tooltip.register(dom.contentMode, localize('tooltip.artlight-pointcloud'), 'top');
     tooltip.register(dom.pointXray, localize('tooltip.artlight-xray'), 'top');
     tooltip.register(dom.equipements, localize('tooltip.artlight-equipements'), 'top');

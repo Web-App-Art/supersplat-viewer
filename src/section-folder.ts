@@ -106,16 +106,9 @@ class SectionFolder<T> {
 
     constructor(options: FolderOptions<T>) {
         this.options = options;
-        window.addEventListener('beforeunload', this.beforeUnload);
+        // Plus de confirmation en quittant la page : depuis le lot C, chaque
+        // coupe gardée est aussi un relevé du carnet, gardé sur l'appareil.
     }
-
-    // Dossier non vide : le navigateur demande confirmation avant de quitter
-    // la page (rechargement, fermeture, bascule Splats / Nuage de points).
-    private beforeUnload = (event: BeforeUnloadEvent) => {
-        if (this.items.length === 0) return;
-        event.preventDefault();
-        event.returnValue = '';
-    };
 
     get(id: number | null): FolderItem<T> | null {
         return this.items.find(item => item.id === id) ?? null;
@@ -145,6 +138,22 @@ class SectionFolder<T> {
         this.dropRemoved();
         this.render();
         return item;
+    }
+
+    // Retire une coupe sans proposer de la remettre (le carnet le fait).
+    drop(item: FolderItem<T>) {
+        const index = this.items.indexOf(item);
+        if (index < 0) return;
+        this.items.splice(index, 1);
+        if (this.openId === item.id) this.openId = null;
+        this.changed();
+    }
+
+    // Remet une coupe retirée par drop, avec son profil et sa vignette.
+    readd(item: FolderItem<T>) {
+        if (this.items.includes(item)) return;
+        this.items.push(item);
+        this.changed();
     }
 
     update(item: FolderItem<T>, data: T) {

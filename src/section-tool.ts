@@ -27,6 +27,11 @@ import {
 import type { FinestResult, LodUsage, OrientedBox, SplatCenters } from './tool-utils';
 import { getToolContext } from './tools/context';
 import type { ToolContext } from './tools/context';
+import { setEditingReleve } from './tools/overlay';
+import type { ModeCoupe, ReleveCoupe, Triple } from './tools/releves-model';
+import { enregistrerOuverture, enregistrerPlanches } from './tools/releves-router';
+import type { Change } from './tools/releves-store';
+import { vueCourante } from './tools/releves-ui';
 import type { Global } from './types';
 
 // ARTLIGHT (TKT-238) : outil « Coupe ».
@@ -206,6 +211,19 @@ type SectionSnapshot = {
 };
 
 const toArr = (v: Vec3): V3 => [v.x, v.y, v.z];
+
+// Type de coupe : nom de l'outil, nom du carnet (lot C).
+const MODES_CARNET: Record<SectionMode, ModeCoupe> = { vertical: 'verticale', horizontal: 'horizontale', points: 'points' };
+const modeOutil = (m: ModeCoupe): SectionMode => (m === 'verticale' ? 'vertical' : m === 'horizontale' ? 'horizontal' : 'points');
+
+// Lettre ou numéro de la coupe d'après sa référence au carnet : « C-C » → C,
+// « PR3 » → 3 ; une horizontale n'en a pas.
+const labelDeRef = (mode: SectionMode, ref: string): string | null => {
+    if (mode === 'horizontal') return null;
+    if (mode === 'vertical') return ref.split('-')[0] || null;
+    const m = /\d+$/.exec(ref);
+    return m ? m[0] : null;
+};
 const toVec = (a: V3) => new Vec3(a[0], a[1], a[2]);
 
 // Coupe posée d'un clic. Le plan passe par anchor + normal × offset ; le
@@ -664,6 +682,17 @@ class SectionTool {
 
     private link: FolderLink | null = null;
 
+    // Carnet de relevés (lot C) : chaque coupe du dossier y est un relevé ;
+    // le dossier garde le profil calculé dans la session.
+    private releveIds = new Map<number, string>();
+
+    // Coupes retirées du carnet : « Annuler » les remet avec leur profil.
+    private retirees = new Map<string, KeptItem>();
+
+    // Relevé rouvert depuis le carnet sans profil calculé (visite
+    // précédente) : la coupe gardée le met à jour.
+    private releveOuvert: string | null = null;
+
     // Boutons « Garder » de l'en-tête, refaits quand leur état change.
     private keepBox: HTMLDivElement | null = null;
 
@@ -731,6 +760,9 @@ class SectionTool {
                 this.global.app.renderNextFrame = true;
             }
         });
+        this.ctx.releves.on(change => this.onCarnet(change));
+        enregistrerOuverture(OWNER, r => r.type === 'coupe' && this.openReleve(r));
+        enregistrerPlanches((ids, traitsSeuls) => this.planchesCarnet(ids, traitsSeuls));
     }
 
     activate() {
@@ -747,7 +779,9 @@ class SectionTool {
 
         this.active = true;
         this.updateHint();
-        this.folder.mount(this.overlay);
+        // Le dossier de coupes est devenu le filtre « Coupes » du carnet
+        // (lot C) : sa liste ne s'affiche plus ici.
+        this.onCarnet({ kind: 'change' });
 
         this.pointerHandler.activate();
         this.global.events.on('coords:changed', this.coordsHandler);
@@ -790,6 +824,8 @@ class SectionTool {
             this.keyHandler = null;
         }
 
+        this.autoKeep();
+        setEditingReleve(OWNER, null);
         this.active = false;
         this.pointerHandler.deactivate();
         this.ctx.hint.clear(OWNER);
@@ -801,6 +837,7 @@ class SectionTool {
         this.folder.unmount();
         this.folder.setOpen(null);
         this.link = null;
+        this.releveOuvert = null;
 
         if (this.overlay) {
             this.overlay.remove();
@@ -1123,6 +1160,7 @@ class SectionTool {
     private clearAll() {
         this.cancelRecompute();
         this.link = null;
+        this.releveOuvert = null;
         this.placement = null;
         this.handles = [];
         this.lastHandles = [];
@@ -1142,7 +1180,9 @@ class SectionTool {
     private setMode(mode: SectionMode) {
         if (mode === this.mode) return;
         const previous = this.mode;
+        this.autoKeep();
         this.link = null;
+        this.releveOuvert = null;
         this.mode = mode;
         storeText(MODE_STORAGE_KEY, mode);
         if (this.state !== 'done' || mode === 'points' || previous === 'points') {
@@ -2027,18 +2067,161 @@ class SectionTool {
     // la coupe rouverte. La vignette suit, prise sur la vue actuelle.
     private keep(asNew: boolean) {
         if (this.keepBlocker()) return;
+        this.pointerHandler.track(this.ctx.say(asNew ? 'history.section-copied' : 'history.section-kept'), () => this.keepNow(asNew));
+    }
+
+    private keepNow(asNew: boolean) {
         const { item: linked, edit } = this.linkState();
+        const store = this.ctx.releves;
         let item: KeptItem;
         if (linked && edit && !asNew) {
             this.folder.update(linked, this.snapshot(linked.data.label));
             item = linked;
         } else {
-            item = this.folder.add(this.snapshot(this.nextLabel(this.mode)));
+            // Relevé d'abord : sa référence (« C-C ») donne la lettre de la
+            // coupe. Une coupe rouverte du carnet garde son relevé.
+            const id = !asNew && this.releveOuvert && store.isMine(this.releveOuvert) ? this.releveOuvert : undefined;
+            const r = store.upsert(this.releveData(id));
+            item = this.folder.add(this.snapshot(labelDeRef(this.mode, r.ref)));
+            item.name = r.nom || null;
+            this.releveIds.set(item.id, r.id);
+            this.releveOuvert = null;
             this.link = { id: item.id, edit: false };
         }
+        this.ecrireReleve(item);
         this.folder.captureThumbnail(this.global, item);
         this.keepKey = '';
         this.global.app.renderNextFrame = true;
+    }
+
+    // Garde d'office la coupe ouverte quand on passe à autre chose (lot C) :
+    // rien de ce qui a été calculé ne se perd sans « Effacer ».
+    private autoKeep() {
+        if (this.keepBlocker()) return;
+        const { clean } = this.linkState();
+        if (clean) return;
+        this.keepNow(false);
+    }
+
+    // ── Carnet de relevés (lot C) ──
+
+    // Ce que le carnet garde d'une coupe : son placement et ses réglages ;
+    // le profil se recalcule à la réouverture.
+    private releveData(id?: string) {
+        const section = this.section;
+        const f = section.frame;
+        const { uMin, uMax, wMin, wMax } = section;
+        const at = (u: number, w: number): Triple => toArr(f.origin.clone().add(f.along.clone().mulScalar(u)).add(f.across.clone().mulScalar(w)));
+        let trace: Triple[];
+        if (this.mode === 'points') {
+            trace = this.handles.map(toArr);
+        } else if (f.kind === 'vertical') {
+            const bottom = f.across.dot(this.up) >= 0 ? wMin : wMax;
+            trace = [at(uMin, bottom), at(uMax, bottom)];
+        } else {
+            trace = [at(uMin, wMin), at(uMax, wMin), at(uMax, wMax), at(uMin, wMax)];
+        }
+        const p = this.mode !== 'points' ? this.placement : null;
+        const longueur = this.mode === 'points' && section.ends ? section.ends.a3.distance(section.ends.b3) : uMax - uMin;
+        const old = id ? this.ctx.releves.get(id) : null;
+        const centre = trace.reduce<Triple>((c, q) => [c[0] + q[0] / trace.length, c[1] + q[1] / trace.length, c[2] + q[2] / trace.length], [0, 0, 0]);
+        return {
+            id,
+            type: 'coupe' as const,
+            mode: MODES_CARNET[this.mode],
+            trace,
+            placement: p ? { ancre: toArr(p.anchor), long: toArr(p.along), normale: toArr(p.normal), decalage: p.offset, sol: p.floor } : null,
+            extremites: this.mode === 'points' ? this.handles.map(toArr) : [],
+            haut: toArr(this.up),
+            poignee: toArr(this.grip),
+            longueurPoignee: this.handleLength,
+            reglages: { epaisseur: this.thickness, filtrerIsoles: this.filterIsolated, exageration: this.exaggeration },
+            resultats: f.kind === 'horizontal' ? { longueur, largeur: wMax - wMin } : { longueur },
+            vue: old?.vue ?? vueCourante(this.global, centre)
+        };
+    }
+
+    // Met à jour le relevé d'une coupe du dossier.
+    private ecrireReleve(item: KeptItem) {
+        const id = this.releveIds.get(item.id);
+        if (!id || !this.ctx.releves.isMine(id)) return;
+        this.ctx.releves.upsert(this.releveData(id));
+    }
+
+    // Le carnet a changé : coupe retirée (le dossier la perd, « Annuler » la
+    // remet), renommée (le dossier suit).
+    private onCarnet(change: Change) {
+        if (change.kind === 'select' || change.kind === 'visibility') return;
+        const store = this.ctx.releves;
+        for (const item of [...this.folder.items]) {
+            const id = this.releveIds.get(item.id);
+            if (!id) continue;
+            const r = store.get(id);
+            if (!r || r.type !== 'coupe' || !store.isMine(id)) {
+                this.retirees.set(id, item);
+                this.folder.drop(item);
+                this.releveIds.delete(item.id);
+                if (this.link?.id === item.id) this.link = null;
+                continue;
+            }
+            const name = r.nom || null;
+            if (item.name !== name) item.name = name;
+        }
+        for (const [id, item] of [...this.retirees]) {
+            if (!store.isMine(id)) continue;
+            this.retirees.delete(id);
+            this.folder.readd(item);
+            this.releveIds.set(item.id, id);
+        }
+        if (this.releveOuvert && !store.isMine(this.releveOuvert)) this.releveOuvert = null;
+        this.keepKey = '';
+        this.global.app.renderNextFrame = true;
+    }
+
+    // Rouvre une coupe du carnet : avec son profil si elle a été calculée
+    // dans cette visite, sinon recalculée depuis son placement.
+    openReleve(r: ReleveCoupe) {
+        this.autoKeep();
+        for (const [folderId, id] of this.releveIds) {
+            if (id !== r.id) continue;
+            const item = this.folder.get(folderId);
+            if (item) {
+                this.reopen(item);
+                return;
+            }
+        }
+        const mode = modeOutil(r.mode);
+        if (mode !== this.mode) {
+            this.mode = mode;
+            storeText(MODE_STORAGE_KEY, mode);
+        }
+        this.thickness = r.reglages.epaisseur;
+        this.filterIsolated = r.reglages.filtrerIsoles;
+        this.exaggeration = r.reglages.exageration;
+        const p = r.placement;
+        const grip = toVec(r.poignee);
+        let handles: V3[] = r.extremites;
+        if (mode === 'vertical') handles = [r.poignee, toArr(grip.clone().add(toVec(p.long).mulScalar(r.longueurPoignee)))];
+        else if (mode === 'horizontal') handles = [r.poignee];
+        this.restoreHistory({
+            mode,
+            state: 'done',
+            handles,
+            placement: p ? { anchor: p.ancre, along: p.long, normal: p.normale, offset: p.decalage, floor: p.sol } : null,
+            grip: r.poignee,
+            handleLength: r.longueurPoignee
+        });
+        this.link = null;
+        this.releveOuvert = r.id;
+        this.keepKey = '';
+    }
+
+    // Relevés que l'outil dessine lui-même (coupes du dossier), que le
+    // calque commun n'a pas à doubler.
+    private relevesDessines(): string[] {
+        const ids = [...this.releveIds.values()];
+        if (this.releveOuvert) ids.push(this.releveOuvert);
+        return ids;
     }
 
     // La coupe ouverte, figée. Ses tableaux de points ne sont jamais modifiés
@@ -2565,7 +2748,10 @@ class SectionTool {
         const reset = document.createElement('button');
         reset.className = 'tool-btn';
         reset.textContent = tr('new');
-        reset.addEventListener('click', () => this.clearAll());
+        reset.addEventListener('click', () => {
+            this.autoKeep();
+            this.clearAll();
+        });
 
         // Profil agrandi : le panneau prend presque toute la hauteur.
         const large = document.createElement('button');
@@ -3374,6 +3560,21 @@ class SectionTool {
         return result.fallbacks.map(f => tr('pdf.fallback', { name: f.title, forced: `1:${settings.scale}`, scale: f.scale }));
     }
 
+    // Planches du rapport du carnet : coupes gardées pendant la visite, dans
+    // l'ordre du dossier.
+    private async planchesCarnet(ids: Set<string>, linesOnly: boolean): Promise<{ planches: PdfSheet[]; ids: Set<string> }> {
+        await this.folder.thumbnailsReady(PDF_THUMBNAIL_WAIT);
+        const planches: PdfSheet[] = [];
+        const faites = new Set<string>();
+        for (const item of this.folder.items) {
+            const id = this.releveIds.get(item.id);
+            if (!id || !ids.has(id)) continue;
+            planches.push(this.pdfSheet(item.data, item, item.thumbnail, linesOnly));
+            faites.add(id);
+        }
+        return { planches, ids: faites };
+    }
+
     // Page d'une coupe : titre (« Coupe A-A », « Plan à +1,00 m », nom
     // donné), dessin, résultats, vignette.
     private pdfSheet(k: KeptSection, item: KeptItem | null, thumbnail: Blob | null, linesOnly: boolean): PdfSheet {
@@ -3454,6 +3655,7 @@ class SectionTool {
     private render() {
         const canvas = this.drawCanvas;
         if (!canvas) return;
+        setEditingReleve(OWNER, this.relevesDessines());
 
         const dpr = window.devicePixelRatio || 1;
         const width = window.innerWidth, height = window.innerHeight;

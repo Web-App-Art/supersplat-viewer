@@ -146,6 +146,11 @@ type ProjectScene = {
     equipements?: string;
     /** ARTLIGHT : repères des équipements affichés dès l'ouverture (masqués sinon). */
     equipementsVisibles?: boolean;
+    /**
+     * ARTLIGHT (lot C) : relevés préparés par Artlight, fichier
+     * `artlight.releves/1` relatif au project.json. Lecture seule.
+     */
+    releves?: string;
 };
 
 type Project = {

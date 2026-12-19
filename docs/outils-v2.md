@@ -521,6 +521,35 @@ Le lot F ajoute la voie du CRM (4.5 reste valable pour une scène préparée à 
 5. Banc pur : un stockage ou un lien altéré (JSON tronqué, nombres non finis, 10 000
    relevés) est refusé sans exception non rattrapée.
 
+### 4.8 Précisions de l'implémentation (19/12/2026)
+
+- **Un relevé terminé s'écrit tout de suite** dans le carnet et suit ensuite ses
+  corrections : plus de bouton « Garder ». La Coupe garde d'office en quittant l'outil,
+  en changeant de type ou par « Nouvelle coupe » ; Planéité a « Nouvelle zone »,
+  Cubature « Nouvelle boîte ».
+- **Annuler** couvre le carnet (renommer, dupliquer, effacer, ajouter les relevés d'un
+  lien, importer) : ces gestes appartiennent au carnet et l'annuler le rouvre. Masquer
+  ou montrer un relevé reste hors de l'historique.
+- Références de plus : `A-A` pour une coupe, `PR1` pour un profil, `H1` pour une hauteur.
+  Chaque relevé garde la vue d'où il a été fait (la vue y retourne).
+- Un relevé reçu (lien, Artlight) se sélectionne et la vue y va, sans s'ouvrir dans son
+  outil : « Dupliquer » en fait une copie à soi, modifiable.
+- Le panneau « Relevés » n'est pas un outil : il ne prend pas les clics de la scène. Il
+  s'ouvre par un bouton de la barre, avec le nombre de relevés, visible aussi sur
+  téléphone.
+- Le dossier de coupes disparaît, remplacé par le filtre « Coupes ». Le rapport PDF
+  porte les planches des coupes calculées pendant la visite ; pour une coupe d'une
+  visite précédente, il le dit (« rouvrez-la ») plutôt que de la recalculer en silence.
+  Le message de confirmation en quittant la page (coupes non exportées) disparaît :
+  rien ne se perd plus.
+- Les sorties reprennent les relevés affichés (œil ouvert) de la nature filtrée, dans
+  le repère affiché. Page 1 du rapport : la vue de la scène (sans mini-carte) ; page 2,
+  le tableau.
+- Mini-carte : le relevé choisi se dessine en blanc, les autres en vert (les vôtres) ou
+  en turquoise (reçus), comme dans la scène ; un relevé va au niveau de son centre. Une
+  hauteur, vue d'en haut, devient un losange.
+- Nom anglais du carnet : « Survey ».
+
 ## 5. Lot D : chaque outil
 
 Traite C8, C9, C10, C11. Maquettes 4, 5, 6.
