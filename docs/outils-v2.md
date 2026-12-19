@@ -612,7 +612,7 @@ avec le cube avant »). Choix de Maxime (carte du 19/12/2026) : la Cubature s'ou
 - Le texte du Contour dit enfin ce qu'il fait : « comme une ficelle autour d'un tas ou
   d'un trou », les points se posent au sol, au pied, jamais sur le tas.
 - Bancs : `tests/boite.test.mjs` (bloc droit et tourné, plafond hors boîte, gros bloc,
-  table, boîte vide) ; recette `RECETTE=boite` (10 vérifications).
+  table, boîte vide) ; recette `RECETTE=boite` (11 vérifications, dont : plus de loupe au survol une fois la boîte posée).
 
 ### 5.3 Coupe : le profil d'abord (R12)
 
@@ -768,7 +768,7 @@ Dépôt `artlight`. Un ticket à part, après les lots du visualisateur. Le visu
   plus récent.
 - Recette : `RECETTE=lotf` (8 vérifications) : la page hôte et l'API du compte sont
   simulées par Playwright, aucune app du monorepo n'est lancée. Recette complète (défaut
-  `socle,visee,carnet,zone,coupe,lotf`, la Boîte jouée avec `zone`) : 116 sur 116 le 19/12/2026 (après les correctifs de la barre et de la Coupe rouverte), puis 126 sur 126 après la Boîte (§5.2 bis).
+  `socle,visee,carnet,zone,coupe,lotf`, la Boîte jouée avec `zone`) : 116 sur 116 le 19/12/2026 (après les correctifs de la barre et de la Coupe rouverte), puis 126 sur 126 après la Boîte (§5.2 bis), 127 avec la loupe éteinte sur une boîte posée.
 
 Recette du lot B : `RECETTE=visee node scripts/recette-outils.mjs <dossier>`
 (14 vérifications), ou une partie à la fois (`dehors`, `aplomb`, `sejour`, `telephone`,
