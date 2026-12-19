@@ -101,6 +101,9 @@ interface ToolContext {
 `scripts/scene-essai.mjs` fabrique `public/essai/maison/` (hors dépôt, `public/` est
 ignoré) : une maison de 8,00 × 6,00 m, égout à 2,60 m, faîtage à 4,20 m, une terrasse de
 6,00 × 2,60 m (15,60 m²), un tas de terre de volume connu, deux pièces, une mini-carte.
+Depuis le lot B : un trottoir plat d'un mètre autour de la maison (le pied de façade est
+à y = 0, le terrain en pente commence au-delà), des tableaux de 25 cm à la porte et aux
+fenêtres, et un débord de toit de 40 cm qui cache l'égout vu d'en haut.
 C'est la vérité de terrain de la recette : chaque lot dit ce que l'outil doit y lire.
 `scripts/recette-outils.mjs` (Playwright, Chromium du poste) rejoue les gestes et compare.
 
@@ -309,11 +312,29 @@ points monde d'un carré de pixels autour du curseur (la lecture de bloc de
 `pickSurface` existe déjà ; rayon choisi pour couvrir 20 cm à la profondeur visée, borné
 entre 12 et 48 px, un pixel sur deux au-delà de 24 px). Sur ce voisinage :
 
-- RANSAC d'un premier plan (tolérance 1 cm + 0,5 % de la distance à la caméra, 64
-  tirages), puis d'un deuxième sur les points restants, puis d'un troisième ;
-- un plan est retenu s'il porte au moins 15 % des points et 30 points ; deux plans font
-  une arête si leurs normales font plus de 25° ; trois plans font un angle si le
-  déterminant de leurs normales dépasse 0,2 ;
+- **les plans se cherchent dans les centres des splats, pas dans les points du
+  pointage** (écart constaté à l'implémentation) : le pointage rend la profondeur
+  moyenne des splats pondérée par leur opacité, qui tombe 2 à 3 cm devant la surface
+  (mesuré sur la scène d'essai : sol + 3,0 cm, façade + 2,1 cm, tableau de porte
+  + 2,4 cm), et un plan ajusté sur ces points à travers une arête est un compromis
+  incliné. Le pointage ne sert qu'à dire quelles surfaces sont VUES : on garde les
+  centres à portée de ces points (6 cm + 0,4 % de la distance, `near-centers.ts`, au
+  plus 6 000 centres, relus au plus une fois par seconde) ;
+- RANSAC à graine fixe (tolérance 1 cm + 0,1 % de la distance sur les centres, 1 cm +
+  0,5 % sur les points du pointage à défaut, 128 tirages), jusqu'à **quatre** plans,
+  chacun sur les points que les précédents n'ont pas pris ; un candidat à peine incliné
+  sur un plan déjà trouvé (entre 3° et 25°) est écarté, c'est un biais à travers deux
+  faces ; un plan parallèle (une marche, un terrain au bord du trottoir) reste admis ;
+- un plan est retenu s'il porte au moins 6 % des points **qui restent à expliquer** et
+  20 points (un tableau de porte de 25 cm ne pèse que 45 points sur 683 quand le
+  trottoir remplit la vue) ; chaque plan est ensuite réajusté sur ses seuls points sans
+  ambiguïté ; deux plans font une arête si leurs normales font plus de 25° ; trois plans
+  font un angle si le déterminant de leurs normales dépasse 0,2 et que chacun a un
+  point à moins de 3 tolérances (au moins 5 cm) de l'angle et trois dans le double ;
+  avec quatre plans, le triplet dont l'angle est le plus proche du point visé ;
+- sur une face, le point retenu est celui où le **rayon du curseur perce le plan**
+  ajusté, et sur une arête le point de la droite le plus proche du rayon (et non la
+  projection du point pointé, biaisé) ;
 - l'arête n'est proposée que si la droite passe à moins de 12 px du curseur et que des
   points des deux plans la bordent de part et d'autre du point projeté (sinon c'est le
   prolongement d'un plan dans le vide).
@@ -342,6 +363,8 @@ l'étiquette de la mesure. Sur téléphone : deux boutons bascule dans la feuill
 
 Glisser un sommet refait un pointage sous le curseur (au plus un par image) au lieu de
 le déplacer dans un plan face à la caméra : le point suit la surface, avec l'accrochage.
+Au lâcher, le dernier pointage en attente est encore appliqué : le sommet se pose là où
+on l'a lâché, et non à la dernière position déjà résolue.
 Le gizmo d'axes reste, pour un réglage le long d'un axe. Alt pendant le glissé rend
 l'ancien comportement (plan face à la caméra).
 
@@ -371,10 +394,15 @@ mesure automatique montre ses deux extrémités, que l'on peut glisser pour corr
 
 Sur la scène d'essai :
 
-1. En visant à moins de 12 px de l'angle sud-ouest de la maison, le point s'accroche à
-   l'angle : la façade sud mesurée d'angle à angle fait 8,00 m à 1 cm près, dix fois sur
-   dix depuis des points de vue différents.
-2. Maj : la hauteur d'égout se lit 2,60 m à 1 cm près en visant approximativement.
+1. En visant à quelques pixels d'un angle, le point s'y accroche : de l'angle sud-est
+   de la maison (pied de façade, pignon, trottoir) au pied du tableau de la porte,
+   3,75 m à 1 cm près, dix fois sur dix depuis cinq vues de trois quarts, en visant de
+   part et d'autre. (Écart à la première rédaction, « la façade d'angle à angle,
+   8,00 m » : une façade qui finit dans le vide n'est pas un angle, il en faut trois
+   faces vues, et deux angles opposés d'une façade ne se voient jamais ensemble avec
+   leurs trois faces.)
+2. Maj : la hauteur d'égout se lit 2,60 m à 1 cm près en visant approximativement,
+   depuis le trottoir à hauteur d'yeux (vu d'en haut, le débord de toit cache l'égout).
 3. Hauteur en un clic dans le séjour : la hauteur sous plafond attendue à 1 cm près.
    Mur à mur dans le séjour : la largeur attendue à 1 cm près. Angle de deux murs :
    90,0°.
@@ -606,6 +634,10 @@ Dépôt `artlight`. Un ticket à part, après les lots du visualisateur.
   identifiant, le plus récent gagne ; un relevé effacé l'est des deux côtés (pierre
   tombale de 30 jours).
 
+Recette du lot B : `RECETTE=visee node scripts/recette-outils.mjs <dossier>`
+(14 vérifications), ou une partie à la fois (`dehors`, `aplomb`, `sejour`, `telephone`,
+`angles`) ; sans `RECETTE`, socle et visée ensemble.
+
 ## 7. Livraison
 
 - Dépôt `Web-App-Art/supersplat-viewer`, branche `claude/project-thread-5e4r7u`, une PR
@@ -622,7 +654,10 @@ Dépôt `artlight`. Un ticket à part, après les lots du visualisateur.
 ## 8. Risques connus
 
 - **Accrochage sur une vraie scène** : un relevé par splats est bruité ; les seuils du
-  3.2 sont réglés sur la scène d'essai et devront être revus sur Bergerie et Tourtour.
+  3.2 sont réglés sur la scène d'essai (splats nets, faces planes) et devront être revus
+  sur Bergerie et Tourtour, en particulier la tolérance sur les centres (1 cm + 0,1 %)
+  et la part de 6 %. Le biais du pointage (2 à 3 cm devant la surface) a été mesuré sur
+  la scène d'essai seulement.
   Alt reste l'échappatoire, et l'accrochage aux points existants ne dépend pas du bruit.
 - **Hauteur et mur à mur** : dépendent du détail chargé sur la colonne sondée ; l'état
   est toujours dit, et le résultat n'est jamais donné sans couche opposée nette.

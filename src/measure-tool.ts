@@ -1,55 +1,107 @@
 import { Vec3 } from 'playcanvas';
 
 import { formatCoords } from './coordinates';
+import { createSegmented } from './tool-panel';
 import { ToolPointerHandler } from './tool-pointer-handler';
 import { worldToScreen, drawEdgeLabel, formatDistance, ACCENT_COLOR, verticalAxis } from './tool-utils';
+import { aimSettings, onAimSettingsChange, setForcedConstraint } from './tools/aim';
+import type { AimResult } from './tools/aim';
 import { getToolContext } from './tools/context';
 import type { ToolContext } from './tools/context';
-import { addDetails, addList, addNote, addRow, addSectionTitle, addUnitField } from './tools/shell-dom';
+import { isSquare, polylineLength, surfaceAngle } from './tools/measure-math';
+import { probeScene } from './tools/probe-scene';
+import { addDetails, addList, addNote, addRow, addSectionTitle, addUnitField, el } from './tools/shell-dom';
 import { getLengthUnit, len, num, onLengthUnitChange, signedLen, slope as fmtSlope } from './tools/unit-setting';
 import { segmentParts } from './tools/units';
 import type { Global } from './types';
 
-// ARTLIGHT (outils v2, lot A) : la mesure point à point.
+// ARTLIGHT (outils v2, lots A et B) : la mesure.
 //
-// - Deux clics posent une mesure ; un clic de plus en commence une autre et
-//   garde la précédente dans « Mesures de cette visite » (le carnet du lot C
-//   les reprendra).
-// - Clic droit court : retire le point posé ; Échap : abandonne la mesure
-//   commencée ; Ctrl+Z défait chaque geste (historique commun).
-// - Fermer l'outil ne perd rien : la mesure et la liste reviennent à la
-//   réouverture.
-// - Panneau commun (ToolShell) : la longueur en grand, puis « à plat »,
-//   « dénivelé » et « pente » en mots, le détail par axe du repère replié.
+// Quatre façons de mesurer, la dernière choisie est gardée :
+// - Point à point : deux clics. « Enchaîner » ajoute des points à la suite
+//   (segments et total) ; double-clic, Entrée ou « Terminer » finit.
+// - Hauteur : un clic au sol ou au plafond, la surface d'en face est trouvée
+//   le long de la verticale.
+// - Mur à mur : un clic sur un mur, le mur d'en face est trouvé le long de
+//   sa normale ramenée à l'horizontale.
+// - Angle : un clic sur chaque surface ; « D'équerre » de 89,5° à 90,5°.
+// Un clic de plus commence une nouvelle mesure et garde la précédente dans
+// « Mesures de cette visite ». Clic droit court : retire le dernier point ;
+// Échap : abandonne le tracé ; Ctrl+Z défait chaque geste. Les extrémités
+// d'une mesure finie se glissent, sur la surface.
+// Voir docs/outils-v2.md, §2 et §3.
 
-type MeasureState = 'idle' | 'first_placed' | 'complete';
+type MeasureMode = 'line' | 'height' | 'wall' | 'angle';
+
+type MeasureState = 'idle' | 'tracing' | 'complete';
 
 type V3 = [number, number, number];
 
-type KeptMeasure = { n: number; a: Vec3; b: Vec3 };
+type Measure = {
+    mode: MeasureMode;
+    points: Vec3[];
+    // Normales des surfaces visées (Angle seulement).
+    normals: Vec3[];
+    // Mesure automatique faite sur le niveau de détail affiché, pas le plus fin.
+    coarse?: boolean;
+};
+
+type KeptMeasure = Measure & { n: number };
+
+type SavedMeasure = { mode: MeasureMode, points: V3[], normals: V3[], coarse?: boolean };
 
 type Snapshot = {
     state: MeasureState;
-    points: V3[];
-    kept: { n: number, a: V3, b: V3 }[];
+    current: SavedMeasure;
+    kept: (SavedMeasure & { n: number })[];
     next: number;
 };
 
 const OWNER = 'measureMode';
+
+const MODES: MeasureMode[] = ['line', 'height', 'wall', 'angle'];
+const MODE_KEY = 'artlight.measure.mode';
+const CHAIN_KEY = 'artlight.measure.chain';
 
 const toArr = (v: Vec3): V3 => [v.x, v.y, v.z];
 const toVec = (a: V3) => new Vec3(a[0], a[1], a[2]);
 
 const KEPT_COLOR = 'rgba(190, 242, 100, 0.75)';
 
+const readPref = (key: string) => {
+    try {
+        return localStorage.getItem(key);
+    } catch {
+        return null;
+    }
+};
+
+const writePref = (key: string, value: string) => {
+    try {
+        localStorage.setItem(key, value);
+    } catch {
+        // stockage refusé : le choix vaut pour la visite
+    }
+};
+
+const emptyMeasure = (mode: MeasureMode): Measure => ({ mode, points: [], normals: [] });
+
+const save = (m: Measure): SavedMeasure => ({ mode: m.mode, points: m.points.map(toArr), normals: m.normals.map(toArr), coarse: m.coarse });
+const load = (m: SavedMeasure): Measure => ({ mode: m.mode, points: m.points.map(toVec), normals: m.normals.map(toVec), coarse: m.coarse });
+
 class MeasureTool {
     private global: Global;
 
     private pointerHandler: ToolPointerHandler;
 
-    private points: Vec3[] = [];
+    private current: Measure;
 
     private measureState: MeasureState = 'idle';
+
+    // Façon de mesurer choisie (gardée d'une visite à l'autre).
+    private mode: MeasureMode;
+
+    private chain: boolean;
 
     // Mesures terminées de cette visite, numérotées M1, M2… (numéros jamais
     // réattribués).
@@ -63,6 +115,8 @@ class MeasureTool {
 
     private updateHandler: ((dt: number) => void) | null = null;
 
+    private keyHandler: ((e: KeyboardEvent) => void) | null = null;
+
     private active = false;
 
     // Détail du panneau, mis à jour pendant le glisser.
@@ -74,14 +128,29 @@ class MeasureTool {
 
     private offUnit: (() => void) | null = null;
 
+    private offAim: (() => void) | null = null;
+
+    // Sonde en cours (Hauteur, Mur à mur) : un nouveau clic la remplace.
+    private probeToken = 0;
+
+    private probing = false;
+
     constructor(global: Global) {
         this.global = global;
+        const mode = readPref(MODE_KEY) as MeasureMode;
+        this.mode = MODES.includes(mode) ? mode : 'line';
+        this.chain = readPref(CHAIN_KEY) === '1';
+        this.current = emptyMeasure(this.mode);
         this.pointerHandler = new ToolPointerHandler(global, {
             owner: OWNER,
-            onCanvasClick: pos => this.handleClick(pos),
-            getDraggablePoints: () => (this.measureState === 'complete' ? this.points : []),
-            isTracing: () => this.measureState === 'first_placed',
-            removeLastPoint: () => this.abandon(),
+            onCanvasClick: (pos, x, y, aim) => this.handleClick(pos, aim),
+            getDraggablePoints: () => (this.measureState === 'complete' && this.current.mode !== 'angle' ? this.current.points : []),
+            getSnapPoints: () => this.snapPoints(),
+            getAnchor: () => (this.measureState === 'tracing' && this.current.mode === 'line' ? this.current.points[this.current.points.length - 1] : null),
+            surfaceOnly: () => this.nextMode() !== 'line',
+            dragOnSurface: () => true,
+            isTracing: () => this.measureState === 'tracing',
+            removeLastPoint: () => this.removeLast(),
             abandonTracing: () => this.abandon(),
             snapshot: () => this.snapshot(),
             restore: s => this.restore(s as Snapshot),
@@ -91,6 +160,21 @@ class MeasureTool {
 
     private get ctx(): ToolContext {
         return getToolContext();
+    }
+
+    // Façon de mesurer du prochain clic : celle du tracé en cours, sinon le
+    // choix du panneau.
+    private nextMode(): MeasureMode {
+        return this.measureState === 'tracing' ? this.current.mode : this.mode;
+    }
+
+    // Points auxquels s'accrocher : le tracé en cours d'abord (son dernier
+    // point finit une mesure enchaînée), puis les mesures gardées.
+    private snapPoints(): Vec3[] {
+        if (this.nextMode() !== 'line') return [];
+        const pts = [...this.current.points];
+        for (const k of this.kept) if (k.mode !== 'angle') pts.push(...k.points);
+        return pts;
     }
 
     activate() {
@@ -108,24 +192,47 @@ class MeasureTool {
 
         this.pointerHandler.activate();
         this.offUnit = onLengthUnitChange(() => this.refresh());
+        this.offAim = onAimSettingsChange(() => this.refresh());
+
+        // Entrée finit une mesure enchaînée.
+        this.keyHandler = (event: KeyboardEvent) => {
+            if (event.key !== 'Enter') return;
+            const target = event.target as HTMLElement | null;
+            if (target?.closest?.('input, textarea, select, button, [contenteditable]')) return;
+            if (this.canFinish()) {
+                event.preventDefault();
+                this.finishChain();
+            }
+        };
+        document.addEventListener('keydown', this.keyHandler);
 
         this.updateHandler = () => {
             this.render();
         };
         app.on('update', this.updateHandler);
+        this.showLegendOnce();
         this.refresh();
     }
 
     deactivate() {
         const { app } = this.global;
         this.active = false;
+        this.probeToken++;
+        this.probing = false;
 
         if (this.updateHandler) {
             app.off('update', this.updateHandler);
             this.updateHandler = null;
         }
+        if (this.keyHandler) {
+            document.removeEventListener('keydown', this.keyHandler);
+            this.keyHandler = null;
+        }
         this.offUnit?.();
         this.offUnit = null;
+        this.offAim?.();
+        this.offAim = null;
+        setForcedConstraint(null);
 
         this.pointerHandler.deactivate();
         this.ctx.shell.close(OWNER);
@@ -146,35 +253,169 @@ class MeasureTool {
         this.pointerHandler.destroy();
     }
 
+    // Légende des repères d'accrochage, une fois par appareil.
+    private showLegendOnce() {
+        if (readPref('artlight.aim.legend') === '1') return;
+        writePref('artlight.aim.legend', '1');
+        this.ctx.hint.flash(this.ctx.say('aim.legend'), 9000);
+    }
+
     // ── Gestes ──
 
-    private handleClick(pos: Vec3) {
-        if (this.measureState === 'idle') {
-            this.points = [pos.clone()];
-            this.measureState = 'first_placed';
-        } else if (this.measureState === 'first_placed') {
-            this.points.push(pos.clone());
-            this.measureState = 'complete';
+    private handleClick(pos: Vec3, aim?: AimResult) {
+        const mode = this.nextMode();
+        if (mode === 'height' || mode === 'wall') {
+            this.startProbe(mode, aim?.raw ?? pos, aim?.normal ?? null);
+            return;
+        }
+        if (mode === 'angle') {
+            this.clickAngle(pos, aim);
+            return;
+        }
+
+        const pts = this.current.points;
+        if (this.measureState === 'tracing') {
+            // Clic sur le dernier point posé : il finit une mesure enchaînée,
+            // il ne fait rien d'autre.
+            if (aim?.snap === 'point' && aim.pointIndex === pts.length - 1) {
+                if (this.canFinish()) this.finishChain(false);
+                return;
+            }
+            pts.push(pos.clone());
+            if (!this.chain && pts.length >= 2) this.measureState = 'complete';
         } else {
-            // Mesure terminée : elle est gardée dans la liste, et ce clic
-            // commence la suivante.
-            this.keepCurrent();
-            this.points = [pos.clone()];
-            this.measureState = 'first_placed';
-            this.pointerHandler.selectedIndex = -1;
+            this.startNew('line');
+            this.current.points = [pos.clone()];
+            this.measureState = 'tracing';
         }
         this.refresh();
     }
 
+    private clickAngle(pos: Vec3, aim?: AimResult) {
+        if (!aim?.normal) {
+            this.ctx.hint.flash(this.ctx.say('measure.angle.no-surface'), 3500);
+            return;
+        }
+        if (this.measureState === 'tracing') {
+            this.current.points.push(pos.clone());
+            this.current.normals.push(aim.normal.clone());
+            this.measureState = 'complete';
+        } else {
+            this.startNew('angle');
+            this.current.points = [pos.clone()];
+            this.current.normals = [aim.normal.clone()];
+            this.measureState = 'tracing';
+        }
+        this.refresh();
+    }
+
+    // Garde la mesure finie et en prépare une nouvelle.
+    private startNew(mode: MeasureMode) {
+        this.keepCurrent();
+        this.current = emptyMeasure(mode);
+        this.measureState = 'idle';
+        this.pointerHandler.selectedIndex = -1;
+    }
+
+    // Hauteur et Mur à mur : la surface d'en face, cherchée dans le nuage.
+    private startProbe(mode: 'height' | 'wall', origin: Vec3, normal: Vec3 | null) {
+        const ctx = this.ctx;
+        const up = verticalAxis(this.global);
+        let dirs: Vec3[];
+        if (mode === 'height') {
+            const along = normal ? normal.dot(up) : 0;
+            // Sol ou plafond visé : vers l'intérieur ; sinon dans les deux sens.
+            dirs = Math.abs(along) > 0.7 ? [up.clone().mulScalar(Math.sign(along))] : [up.clone(), up.clone().mulScalar(-1)];
+        } else {
+            const h = normal ? normal.clone().sub(up.clone().mulScalar(normal.dot(up))) : null;
+            if (!h || !normal || Math.abs(normal.dot(up)) > 0.7 || h.length() < 1e-6) {
+                ctx.hint.flash(ctx.say('measure.wall.aim-wall'), 3500);
+                return;
+            }
+            dirs = [h.normalize()];
+        }
+
+        const token = ++this.probeToken;
+        this.probing = true;
+        this.refresh();
+        const cancelled = () => token !== this.probeToken || !this.active;
+        probeScene(this.global, origin, dirs, cancelled, () => ctx.hint.flash(ctx.say('measure.probe.loading'), 4000))
+        .catch(() => ({ status: 'none' as const }))
+        .then((r) => {
+            if (cancelled()) return;
+            this.probing = false;
+            if (r.status !== 'ok') {
+                ctx.hint.flash(ctx.say(r.status === 'no-data' ? 'measure.probe.no-data' : 'measure.probe.none'), 4000);
+                this.refresh();
+                return;
+            }
+            const label = ctx.say(mode === 'height' ? 'history.height-measured' : 'history.wall-measured');
+            this.pointerHandler.track(label, () => {
+                this.startNew(mode);
+                const [a, b] = [r.result.fromPoint, r.result.toPoint];
+                this.current.points = [new Vec3(a[0], a[1], a[2]), new Vec3(b[0], b[1], b[2])];
+                this.current.coarse = r.lod === 'displayed';
+                this.measureState = 'complete';
+            });
+            this.refresh();
+        });
+    }
+
+    private canFinish() {
+        return this.measureState === 'tracing' && this.current.mode === 'line' && this.current.points.length >= 2;
+    }
+
+    // Finit une mesure enchaînée (Entrée, double-clic, « Terminer »).
+    private finishChain(track = true) {
+        const finish = () => {
+            this.measureState = 'complete';
+            this.refresh();
+        };
+        if (track) this.pointerHandler.track(this.ctx.say('history.measure-finished'), finish);
+        else finish();
+    }
+
     private keepCurrent() {
-        if (this.measureState !== 'complete' || this.points.length !== 2) return;
-        this.kept.push({ n: this.next++, a: this.points[0].clone(), b: this.points[1].clone() });
+        if (this.measureState !== 'complete' || this.current.points.length < 2) return;
+        this.kept.push({ ...this.current, points: this.current.points.map(p => p.clone()), normals: this.current.normals.map(n => n.clone()), n: this.next++ });
+    }
+
+    private removeLast() {
+        this.current.points.pop();
+        this.current.normals.splice(this.current.points.length);
+        if (this.current.points.length === 0) {
+            this.abandon();
+            return;
+        }
+        this.refresh();
     }
 
     private abandon() {
-        this.points = [];
+        this.current = emptyMeasure(this.mode);
         this.measureState = 'idle';
         this.pointerHandler.reset();
+        this.refresh();
+    }
+
+    private setMode(mode: MeasureMode) {
+        if (mode === this.mode) return;
+        // Un tracé commencé dans l'autre façon de mesurer est abandonné
+        // (annulable) ; une mesure finie reste.
+        if (this.measureState === 'tracing') {
+            this.pointerHandler.track(this.ctx.say('history.tracing-abandoned'), () => this.abandon());
+        }
+        this.mode = mode;
+        writePref(MODE_KEY, mode);
+        this.probeToken++;
+        this.probing = false;
+        this.refresh();
+    }
+
+    private setChain(on: boolean) {
+        this.chain = on;
+        writePref(CHAIN_KEY, on ? '1' : '0');
+        // Sans enchaîner, un tracé de deux points ou plus est fini.
+        if (!on && this.canFinish()) this.finishChain();
         this.refresh();
     }
 
@@ -197,9 +438,24 @@ class MeasureTool {
         ctx.toast.show(ctx.say(key), { label: ctx.say('history.undo'), onClick: () => ctx.undo() });
     }
 
+    // ── Valeurs ──
+
+    private angleOf(m: Measure): number | null {
+        if (m.normals.length < 2) return null;
+        return surfaceAngle(toArr(m.normals[0]), toArr(m.normals[1]), toArr(verticalAxis(this.global)));
+    }
+
+    private valueText(m: Measure): string {
+        if (m.mode === 'angle') {
+            const a = this.angleOf(m);
+            return a === null ? '' : `${num(a, 1)}°`;
+        }
+        return len(polylineLength(m.points.map(toArr)));
+    }
+
     private copyCurrent() {
-        if (this.points.length !== 2) return;
-        const text = len(this.points[0].distance(this.points[1]));
+        if (this.measureState !== 'complete') return;
+        const text = this.valueText(this.current);
         navigator.clipboard?.writeText(text).then(
             () => this.ctx.hint.flash(this.ctx.say('measure.copied', { value: text }), 2500),
             () => this.ctx.hint.flash(this.ctx.say('measure.copy-failed'), 2500)
@@ -211,16 +467,16 @@ class MeasureTool {
     private snapshot(): Snapshot {
         return {
             state: this.measureState,
-            points: this.points.map(toArr),
-            kept: this.kept.map(k => ({ n: k.n, a: toArr(k.a), b: toArr(k.b) })),
+            current: save(this.current),
+            kept: this.kept.map(k => ({ ...save(k), n: k.n })),
             next: this.next
         };
     }
 
     private restore(s: Snapshot) {
         this.measureState = s.state;
-        this.points = s.points.map(toVec);
-        this.kept = s.kept.map(k => ({ n: k.n, a: toVec(k.a), b: toVec(k.b) }));
+        this.current = load(s.current);
+        this.kept = s.kept.map(k => ({ ...load(k), n: k.n }));
         this.next = s.next;
         this.pointerHandler.reset();
         this.refresh();
@@ -237,13 +493,43 @@ class MeasureTool {
 
     private updateHint() {
         const ctx = this.ctx;
-        const keys = [{ key: ctx.say('keys.right-click'), label: ctx.say('keys.remove-point') }, { key: ctx.say('keys.esc'), label: ctx.say('keys.abandon') }];
-        if (this.measureState === 'idle') {
-            ctx.hint.set(OWNER, { step: 1, of: 2, text: ctx.say('measure.hint.first') });
-        } else if (this.measureState === 'first_placed') {
-            ctx.hint.set(OWNER, { step: 2, of: 2, text: ctx.say('measure.hint.second'), keys });
+        const remove = { key: ctx.say('keys.right-click'), label: ctx.say('keys.remove-point') };
+        const esc = { key: ctx.say('keys.esc'), label: ctx.say('keys.abandon') };
+        const aimKeys = [
+            { key: ctx.say('keys.shift'), label: ctx.say('keys.plumb-level') },
+            { key: ctx.say('keys.alt'), label: ctx.say('keys.no-snap') }
+        ];
+        const mode = this.nextMode();
+        if (this.probing) {
+            ctx.hint.set(OWNER, { text: ctx.say('measure.probe.searching') });
+            return;
+        }
+        if (this.measureState === 'complete') {
+            ctx.hint.set(OWNER, {
+                text: ctx.say(this.current.mode === 'angle' ? 'measure.hint.done-angle' : 'measure.hint.done'),
+                keys: [{ key: 'Ctrl Z', label: ctx.say('keys.undo') }]
+            });
+            return;
+        }
+        if (mode === 'height' || mode === 'wall') {
+            ctx.hint.set(OWNER, { text: ctx.say(`measure.hint.${mode}`) });
+        } else if (mode === 'angle') {
+            const tracing = this.measureState === 'tracing';
+            ctx.hint.set(OWNER, { step: tracing ? 2 : 1, of: 2, text: ctx.say(tracing ? 'measure.hint.angle-second' : 'measure.hint.angle-first'), keys: tracing ? [remove, esc] : [] });
+        } else if (this.chain) {
+            const n = this.current.points.length;
+            if (n === 0) {
+                ctx.hint.set(OWNER, { text: ctx.say('measure.hint.chain-first'), keys: aimKeys });
+            } else {
+                ctx.hint.set(OWNER, {
+                    text: ctx.say(n === 1 ? 'measure.hint.second' : 'measure.hint.chain-next'),
+                    keys: n >= 2 ? [{ key: ctx.say('keys.enter'), label: ctx.say('keys.finish') }, remove, esc, ...aimKeys] : [remove, esc, ...aimKeys]
+                });
+            }
+        } else if (this.measureState === 'idle') {
+            ctx.hint.set(OWNER, { step: 1, of: 2, text: ctx.say('measure.hint.first'), keys: aimKeys });
         } else {
-            ctx.hint.set(OWNER, { text: ctx.say('measure.hint.done'), keys: [{ key: 'Ctrl Z', label: ctx.say('keys.undo') }] });
+            ctx.hint.set(OWNER, { step: 2, of: 2, text: ctx.say('measure.hint.second'), keys: [remove, esc, ...aimKeys] });
         }
     }
 
@@ -251,6 +537,40 @@ class MeasureTool {
         const ctx = this.ctx;
         const body = ctx.shell.open(OWNER, ctx.say('measure.title'));
         body.textContent = '';
+
+        // Façon de mesurer.
+        const modeRow = el('div', 'shell-field shell-field-wide');
+        modeRow.appendChild(createSegmented<MeasureMode>(
+            MODES.map(m => ({ value: m, label: ctx.say(`measure.mode.${m}`), title: ctx.say(`measure.mode.${m}-title`) })),
+            this.mode,
+            m => this.setMode(m)
+        ));
+        modeRow.querySelectorAll('button').forEach((b, i) => b.setAttribute('data-mode', MODES[i]));
+        body.appendChild(modeRow);
+
+        if (this.mode === 'line') {
+            const chainRow = el('label', 'shell-check');
+            const box = el('input');
+            box.type = 'checkbox';
+            box.id = 'measureChain';
+            box.checked = this.chain;
+            box.addEventListener('change', () => this.setChain(box.checked));
+            chainRow.append(box, el('span', undefined, ctx.say('measure.chain')));
+            body.appendChild(chainRow);
+
+            // Au doigt, pas de Maj : deux boutons tiennent la contrainte.
+            if (ctx.isTouch()) {
+                const row = el('div', 'shell-field');
+                row.appendChild(el('span', undefined, ctx.say('measure.constraint')));
+                type Forced = 'none' | 'plumb' | 'level';
+                row.appendChild(createSegmented<Forced>([
+                    { value: 'none', label: ctx.say('measure.constraint.none') },
+                    { value: 'plumb', label: ctx.say('aim.plumb-button') },
+                    { value: 'level', label: ctx.say('aim.level-button') }
+                ], aimSettings.forced ?? 'none', v => setForcedConstraint(v === 'none' ? null : v)));
+                body.appendChild(row);
+            }
+        }
 
         this.detail = document.createElement('div');
         this.detail.className = 'shell-detail';
@@ -264,57 +584,99 @@ class MeasureTool {
         if (this.kept.length) {
             addSectionTitle(body, ctx.say('measure.kept', { n: this.kept.length }));
             addList(body, [...this.kept].reverse().map(k => ({
-                name: `M${k.n}`,
-                value: len(k.a.distance(k.b)),
+                name: `M${k.n} · ${ctx.say(`measure.mode.${k.mode}`)}`,
+                value: this.valueText(k),
                 onDelete: () => this.deleteKept(k.n)
             })));
             addNote(body, ctx.say('measure.kept-note'));
         }
 
         const complete = this.measureState === 'complete';
-        ctx.shell.setActions(OWNER, [
+        const actions = [
             { label: ctx.say('measure.copy'), onClick: () => this.copyCurrent(), disabled: !complete },
             { label: ctx.say('shell.clear'), onClick: () => this.clearCurrent(), disabled: this.measureState === 'idle' }
-        ]);
+        ];
+        if (this.canFinish() && this.chain) {
+            actions.unshift({ label: ctx.say('measure.finish'), onClick: () => this.finishChain(), disabled: false });
+        }
+        ctx.shell.setActions(OWNER, actions);
     }
 
-    // Longueur, à plat, dénivelé, pente ; détail par axe replié. Refait à
-    // chaque image pendant un glisser (seulement si les points ont bougé).
+    // Valeur en grand, puis le détail ; refait à chaque image pendant un
+    // glisser (seulement si les points ont bougé).
     private updateDetail() {
         const ctx = this.ctx;
-        const el = this.detail;
-        if (!el) return;
-        const key = `${this.measureState}|${this.points.map(p => `${p.x},${p.y},${p.z}`).join(';')}|${getLengthUnit()}|${this.axesOpen}`;
+        const elDetail = this.detail;
+        if (!elDetail) return;
+        const m = this.current;
+        const key = `${this.measureState}|${m.mode}|${this.mode}|${this.chain}|${this.probing}|${m.points.map(p => `${p.x},${p.y},${p.z}`).join(';')}|${getLengthUnit()}|${this.axesOpen}`;
         if (key === this.lastKey) return;
         this.lastKey = key;
-        el.textContent = '';
+        elDetail.textContent = '';
 
-        if (this.measureState !== 'complete' || this.points.length !== 2) {
+        if (this.measureState !== 'complete') {
             ctx.shell.setSummary(OWNER, '');
-            addNote(el, ctx.say(this.measureState === 'idle' ? 'measure.empty' : 'measure.waiting'));
+            const mode = this.nextMode();
+            if (this.measureState === 'idle') {
+                addNote(elDetail, ctx.say(mode === 'line' && this.chain ? 'measure.empty.chain' : `measure.empty.${mode}`));
+            } else if (mode === 'line' && m.points.length >= 2) {
+                this.addSegments(elDetail, m);
+            } else {
+                addNote(elDetail, ctx.say(mode === 'angle' ? 'measure.waiting-angle' : 'measure.waiting'));
+            }
             return;
         }
 
-        const [a, b] = this.points;
+        if (m.mode === 'angle') {
+            const a = this.angleOf(m);
+            ctx.shell.setSummary(OWNER, a === null ? '' : `${num(a, 1)}°`);
+            if (a !== null) {
+                if (isSquare(a)) addRow(elDetail, ctx.say('measure.square'), ctx.say('measure.square-yes'));
+                else addRow(elDetail, ctx.say('measure.square-gap'), `${a > 90 ? '+' : '−'}${num(Math.abs(a - 90), 1)}°`);
+            }
+            addNote(elDetail, ctx.say('measure.angle-note'));
+            return;
+        }
+
+        if (m.points.length > 2) {
+            ctx.shell.setSummary(OWNER, len(polylineLength(m.points.map(toArr))));
+            this.addSegments(elDetail, m);
+            return;
+        }
+
+        const [a, b] = m.points;
         const up = verticalAxis(this.global);
         const parts = segmentParts(toArr(a), toArr(b), toArr(up));
         ctx.shell.setSummary(OWNER, len(parts.length));
 
-        addRow(el, ctx.say('measure.horizontal'), len(parts.horizontal));
-        addRow(el, ctx.say('measure.rise'), signedLen(parts.rise));
-        if (parts.slope === null) {
-            addRow(el, ctx.say('measure.slope'), ctx.say('measure.vertical'));
-        } else {
-            addRow(el, ctx.say('measure.slope'), `${fmtSlope(Math.abs(parts.slope))} · ${num(Math.abs(parts.angle), 1)}°`);
+        if (m.mode === 'height' || m.mode === 'wall') {
+            addRow(elDetail, ctx.say('measure.kind'), ctx.say(`measure.mode.${m.mode}`));
         }
+        addRow(elDetail, ctx.say('measure.horizontal'), len(parts.horizontal));
+        addRow(elDetail, ctx.say('measure.rise'), signedLen(parts.rise));
+        if (parts.slope === null) {
+            addRow(elDetail, ctx.say('measure.slope'), ctx.say('measure.vertical'));
+        } else {
+            addRow(elDetail, ctx.say('measure.slope'), `${fmtSlope(Math.abs(parts.slope))} · ${num(Math.abs(parts.angle), 1)}°`);
+        }
+        if (m.coarse) addNote(elDetail, ctx.say('measure.probe.coarse'), true);
 
         // Écarts par axe du repère, pour un géomètre.
-        const details = addDetails(el, ctx.say('measure.axes', { frame: this.global.coords.frameName }), this.axesOpen, (open) => {
+        const details = addDetails(elDetail, ctx.say('measure.axes', { frame: this.global.coords.frameName }), this.axesOpen, (open) => {
             this.axesOpen = open;
         });
         const { coords } = this.global;
         const delta = coords.deltaToDisplay(a, b);
         coords.axisNames.forEach((name, i) => addRow(details, `Δ${name}`, signedLen(delta[i])));
+    }
+
+    // Segments d'une mesure enchaînée, et leur total.
+    private addSegments(parent: HTMLElement, m: Measure) {
+        const ctx = this.ctx;
+        for (let i = 1; i < m.points.length; i++) {
+            addRow(parent, ctx.say('measure.segment', { n: i }), len(m.points[i - 1].distance(m.points[i])));
+        }
+        addRow(parent, ctx.say('measure.total'), len(polylineLength(m.points.map(toArr))));
     }
 
     // ── Rendu ──
@@ -339,64 +701,80 @@ class MeasureTool {
 
         const camera = this.global.camera;
 
-        // Mesures gardées : trait plus discret, nom et longueur.
+        // Mesures gardées : trait plus discret, nom et valeur.
         for (const k of this.kept) {
-            const sa = worldToScreen(camera, k.a);
-            const sb = worldToScreen(camera, k.b);
-            if (sa.behind || sb.behind) continue;
-            ctx.strokeStyle = KEPT_COLOR;
-            ctx.lineWidth = 1.5;
-            ctx.setLineDash([6, 4]);
-            ctx.beginPath();
-            ctx.moveTo(sa.x, sa.y);
-            ctx.lineTo(sb.x, sb.y);
-            ctx.stroke();
-            ctx.setLineDash([]);
-            for (const s of [sa, sb]) {
+            const s = k.points.map(p => worldToScreen(camera, p));
+            if (s.some(p => p.behind)) continue;
+            if (k.mode !== 'angle') {
+                ctx.strokeStyle = KEPT_COLOR;
+                ctx.lineWidth = 1.5;
+                ctx.setLineDash([6, 4]);
                 ctx.beginPath();
-                ctx.arc(s.x, s.y, 3.5, 0, Math.PI * 2);
+                s.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+                ctx.stroke();
+                ctx.setLineDash([]);
+            }
+            for (const p of s) {
+                ctx.beginPath();
+                ctx.arc(p.x, p.y, 3.5, 0, Math.PI * 2);
                 ctx.fillStyle = KEPT_COLOR;
                 ctx.fill();
             }
-            this.drawTag(ctx, `M${k.n} · ${formatDistance(k.a.distance(k.b))}`, (sa.x + sb.x) / 2, (sa.y + sb.y) / 2);
+            const mid = this.labelAnchor(s);
+            this.drawTag(ctx, `M${k.n} · ${k.mode === 'angle' ? this.valueText(k) : formatDistance(polylineLength(k.points.map(toArr)))}`, mid.x, mid.y);
         }
 
-        if (this.points.length === 0) {
+        const m = this.current;
+        if (m.points.length === 0) {
             this.updateDetail();
             return;
         }
 
-        const screenPoints = this.points.map(p => worldToScreen(camera, p));
+        const screenPoints = m.points.map(p => worldToScreen(camera, p));
         if (screenPoints.some(s => s.behind)) {
             this.updateDetail();
             return;
         }
 
-        if (this.points.length === 2) {
+        if (m.mode === 'angle') {
+            this.renderAngle(ctx, m, screenPoints);
+        } else if (m.points.length >= 2) {
             ctx.strokeStyle = ACCENT_COLOR;
             ctx.lineWidth = 2;
             ctx.beginPath();
-            ctx.moveTo(screenPoints[0].x, screenPoints[0].y);
-            ctx.lineTo(screenPoints[1].x, screenPoints[1].y);
+            screenPoints.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
             ctx.stroke();
+            for (let i = 1; i < m.points.length; i++) {
+                drawEdgeLabel(ctx, m.points[i - 1], m.points[i], screenPoints[i - 1], screenPoints[i]);
+            }
+        }
 
-            drawEdgeLabel(ctx, this.points[0], this.points[1], screenPoints[0], screenPoints[1]);
-        } else if (this.measureState === 'first_placed') {
-            // Mesure commencée : un trait pointillé suit la souris.
-            const { mouseX, mouseY } = this.pointerHandler;
+        // Tracé commencé : le trait suit le point visé (accroché, contraint),
+        // avec sa longueur ; à défaut, la souris.
+        if (this.measureState === 'tracing' && m.mode === 'line') {
+            const last = m.points[m.points.length - 1];
+            const sl = screenPoints[screenPoints.length - 1];
+            const preview = this.pointerHandler.preview;
+            const ps = preview ? worldToScreen(camera, preview.position) : null;
+            const target = ps && !ps.behind ? ps : { x: this.pointerHandler.mouseX, y: this.pointerHandler.mouseY };
             ctx.strokeStyle = ACCENT_COLOR;
             ctx.lineWidth = 1.5;
             ctx.setLineDash([5, 5]);
             ctx.beginPath();
-            ctx.moveTo(screenPoints[0].x, screenPoints[0].y);
-            ctx.lineTo(mouseX, mouseY);
+            ctx.moveTo(sl.x, sl.y);
+            ctx.lineTo(target.x, target.y);
             ctx.stroke();
             ctx.setLineDash([]);
+            if (preview && ps && !ps.behind && preview.snap !== 'point') {
+                const suffix = preview.constraint ? this.ctx.say(`aim.${preview.constraint}`) : undefined;
+                drawEdgeLabel(ctx, last, preview.position, sl, ps, suffix);
+            }
         }
 
+        const selIdx = this.pointerHandler.selectedIndex;
         for (let i = 0; i < screenPoints.length; i++) {
             const sp = screenPoints[i];
-            const isSelected = this.measureState === 'complete' && i === this.pointerHandler.selectedIndex;
+            const isSelected = this.measureState === 'complete' && i === selIdx;
             const pinRadius = isSelected ? 8 : 6;
             ctx.beginPath();
             ctx.arc(sp.x, sp.y, pinRadius, 0, Math.PI * 2);
@@ -407,13 +785,46 @@ class MeasureTool {
             ctx.stroke();
         }
 
-        const selIdx = this.pointerHandler.selectedIndex;
-        if (this.measureState === 'complete' && selIdx >= 0 && selIdx < this.points.length) {
-            this.pointerHandler.renderGizmo(ctx, camera, this.points[selIdx]);
-            this.drawCoordTooltip(ctx, screenPoints[selIdx], this.points[selIdx], selIdx + 1);
+        if (this.measureState === 'complete' && m.mode !== 'angle' && selIdx >= 0 && selIdx < m.points.length) {
+            this.pointerHandler.renderGizmo(ctx, camera, m.points[selIdx]);
+            this.drawCoordTooltip(ctx, screenPoints[selIdx], m.points[selIdx], selIdx + 1);
         }
 
         this.updateDetail();
+    }
+
+    // Angle : un trait court le long de chaque surface visée, et la valeur
+    // entre les deux points.
+    private renderAngle(ctx: CanvasRenderingContext2D, m: Measure, s: { x: number, y: number }[]) {
+        if (m.points.length < 2) return;
+        ctx.strokeStyle = ACCENT_COLOR;
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([3, 4]);
+        ctx.beginPath();
+        ctx.moveTo(s[0].x, s[0].y);
+        ctx.lineTo(s[1].x, s[1].y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        const a = this.angleOf(m);
+        if (a === null) return;
+        const mid = this.labelAnchor(s);
+        const text = `${num(a, 1)}°${isSquare(a) ? ` · ${this.ctx.say('measure.square-short')}` : ''}`;
+        ctx.font = '13px Arial';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const w = ctx.measureText(text).width;
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
+        ctx.beginPath();
+        ctx.roundRect(mid.x - w / 2 - 6, mid.y - 10, w + 12, 20, 4);
+        ctx.fill();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillText(text, mid.x, mid.y);
+    }
+
+    private labelAnchor(s: { x: number, y: number }[]) {
+        if (s.length === 2) return { x: (s[0].x + s[1].x) / 2, y: (s[0].y + s[1].y) / 2 };
+        const i = Math.floor((s.length - 1) / 2);
+        return { x: (s[i].x + s[i + 1].x) / 2, y: (s[i].y + s[i + 1].y) / 2 };
     }
 
     private drawTag(ctx: CanvasRenderingContext2D, text: string, x: number, y: number) {

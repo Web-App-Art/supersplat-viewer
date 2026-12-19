@@ -343,10 +343,11 @@ export function drawEdgeLabel(
     ctx: CanvasRenderingContext2D,
     p1: Vec3, p2: Vec3,
     s1: { x: number; y: number },
-    s2: { x: number; y: number }
+    s2: { x: number; y: number },
+    suffix?: string
 ) {
     const dist = new Vec3().sub2(p1, p2).length();
-    const text = formatDistance(dist);
+    const text = suffix ? `${formatDistance(dist)} · ${suffix}` : formatDistance(dist);
     const mx = (s1.x + s2.x) / 2;
     const my = (s1.y + s2.y) / 2;
 

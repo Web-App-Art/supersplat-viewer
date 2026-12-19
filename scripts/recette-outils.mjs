@@ -13,10 +13,17 @@
 // anglais ; aucun « Cliquez » ni « Échap » au doigt. Les captures restent à
 // regarder : elles disent si la scène reste visible.
 //
-// Voir docs/outils-v2.md, §2.8.
+// Lot B (visée) : loupe et réglages, Maj d'aplomb jusqu'à l'égout (2,60 m),
+// hauteur sous plafond (2,50 m), mur à mur (3,46 et 6,00 m), angle des murs
+// (90,0°), sommet glissé resté sur le mur, appui long au doigt, et
+// l'accrochage aux angles (angle sud-est → tableau de la porte, 3,75 m, dix
+// visées sur cinq vues). RECETTE=socle ou RECETTE=visee pour n'en jouer
+// qu'une moitié.
+//
+// Voir docs/outils-v2.md, §2.8 et §3.6.
 
 import { createRequire } from 'node:module';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const require = createRequire(import.meta.url);
@@ -27,8 +34,10 @@ const SCENE = 'essai/maison';
 const OUT = process.argv[2] ?? 'recette-captures';
 mkdirSync(OUT, { recursive: true });
 
-const settings = JSON.parse(readFileSync(new URL(`../public/${SCENE}/settings.json`, import.meta.url), 'utf8'));
-const cam = settings.cameras[0].initial;
+const readSettings = name => JSON.parse(readFileSync(new URL(`../public/${SCENE}/${name}`, import.meta.url), 'utf8'));
+const settings = readSettings('settings.json');
+// Caméra de départ de la page ouverte (open() la change avec la vue).
+let cam = settings.cameras[0].initial;
 
 const results = [];
 const check = (name, ok, detail = '') => {
@@ -96,7 +105,8 @@ const near = (txt, unit, metres) => {
 
 const ARGS = ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'];
 
-const open = async (browser, { width, height, touch, lang = 'fr' }) => {
+const open = async (browser, { width, height, touch, lang = 'fr', view = 'settings.json' }) => {
+    cam = readSettings(view).cameras[0].initial;
     const ctx = await browser.newContext({
         viewport: { width, height },
         locale: lang === 'fr' ? 'fr-FR' : 'en-GB',
@@ -107,7 +117,7 @@ const open = async (browser, { width, height, touch, lang = 'fr' }) => {
     const page = await ctx.newPage();
     const errors = [];
     page.on('pageerror', e => errors.push(e.message));
-    const url = `${BASE}?content=./${SCENE}/scene.ply&settings=./${SCENE}/settings.json&webgl&nointro&lang=${lang}`;
+    const url = `${BASE}?content=./${SCENE}/scene.ply&settings=./${SCENE}/${view}&webgl&nointro&lang=${lang}`;
     await page.goto(url, { waitUntil: 'load' });
     await page.waitForFunction(() => !document.querySelector('#controlsWrap')?.classList.contains('hidden'), null, { timeout: 120000 });
     await page.waitForTimeout(5000);
@@ -228,6 +238,9 @@ const desktop = async (browser) => {
     await setTool(page, false, 'measure', true);
     await tap(page, false, pts.a);
     const step = async () => (await text(page, '#toolHint .tool-hint-step')) || '';
+    // En rendu logiciel, la visée (lecture du voisinage du clic) peut passer
+    // la demi-seconde : on attend que le point soit posé.
+    await page.waitForFunction(() => document.querySelector('#toolHint .tool-hint-step')?.textContent === '2/2', null, { timeout: 5000 }).catch(() => {});
     const s1 = await step();
     await page.mouse.click(700, 300, { button: 'right' });
     await page.waitForTimeout(500);
@@ -349,12 +362,292 @@ const english = async (browser) => {
     await ctx.close();
 };
 
+// ── Lot B : viser juste (docs/outils-v2.md, §3.6) ──
+
+// Rayon de l'écran vers la scène (inverse de project) : origine et direction.
+const unproject = ([sx, sy], vw, vh) => {
+    const [px, py, pz] = cam.position;
+    const [tx, ty, tz] = cam.target;
+    const f = norm([tx - px, ty - py, tz - pz]);
+    const r = norm(cross(f, [0, 1, 0]));
+    const u = cross(r, f);
+    const t = Math.tan((fovDeg * Math.PI / 180) / 2);
+    const aspect = vw / vh;
+    const [tx2, ty2] = vw > vh ? [t, t / aspect] : [t * aspect, t];
+    const nx = (sx / vw) * 2 - 1, ny = 1 - (sy / vh) * 2;
+    return { o: cam.position, d: norm([0, 1, 2].map(k => f[k] + nx * tx2 * r[k] + ny * ty2 * u[k])) };
+};
+const hitZ = ({ o, d }, z) => {
+    const k = (z - o[2]) / d[2];
+    return [o[0] + k * d[0], o[1] + k * d[1], z];
+};
+const dist3 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+
+// Valeur lue en tête du panneau (le résumé), en mètres ou en degrés.
+const summary = page => text(page, '#toolShell .tool-shell-summary');
+const readMetres = (t) => {
+    const m = t.replace(/\u202f|\u00a0/g, ' ').match(/(\d+),(\d{2}) m\b/);
+    return m ? Number(`${m[1]}.${m[2]}`) : null;
+};
+const readDegrees = (t) => {
+    const m = t.match(/(\d+),(\d)°/);
+    return m ? Number(`${m[1]}.${m[2]}`) : null;
+};
+const fmt = v => (v === null ? '—' : fr2(v));
+
+// Attend qu'une mesure soit lue (mesure par sonde : asynchrone).
+const waitSummary = async (page, re, timeout = 15000) => {
+    await page.waitForFunction(r => new RegExp(r).test(document.querySelector('#toolShell .tool-shell-summary')?.textContent ?? ''),
+        re.source, { timeout }).catch(() => {});
+    return summary(page);
+};
+const setMode = async (page, mode) => {
+    await page.click(`#toolShell [data-mode="${mode}"]`);
+    await page.waitForTimeout(300);
+};
+const clearMeasure = async (page) => {
+    await page.evaluate(() => [...document.querySelectorAll('#toolShell button')].find(x => /Effacer/.test(x.innerText))?.click());
+    await page.waitForTimeout(300);
+};
+const click = async (page, [x, y], shift = false) => {
+    await page.mouse.move(x - 8, y - 8);
+    await page.mouse.move(x, y, { steps: 3 });
+    await page.waitForTimeout(250);
+    if (shift) await page.keyboard.down('Shift');
+    await page.mouse.click(x, y);
+    if (shift) await page.keyboard.up('Shift');
+    await page.waitForTimeout(400);
+};
+const off = ([x, y], dx, dy) => [x + dx, y + dy];
+
+// Vues de l'angle sud-est, pour l'accrochage aux angles : un angle est la
+// rencontre de trois faces VUES (façade, pignon, trottoir ou toit).
+// Vues de trois quarts face, où le tableau de la porte (25 cm) se voit.
+const VUES_SE = [
+    { position: [9.5, 5.5, 11.5], target: [2.5, 0.8, 3] },
+    { position: [7, 2.5, 12], target: [2.5, 0.8, 3] },
+    { position: [8, 4, 12.5], target: [2.5, 0.8, 3] },
+    { position: [5.5, 1.6, 11], target: [2.5, 0.8, 3] },
+    { position: [7, 3, 10], target: [2.5, 0.8, 3] }
+];
+const writeView = (name, camera) => {
+    const v = structuredClone(settings);
+    v.cameras = [{ initial: { ...camera, fov: 55 } }];
+    writeFileSync(new URL(`../public/${SCENE}/${name}`, import.meta.url), JSON.stringify(v));
+};
+
+const viseeAngles = async (browser) => {
+    const vw = 1440, vh = 900;
+    const lus = [];
+    for (let i = 0; i < VUES_SE.length; i++) {
+        const name = `vue-se-${i + 1}.json`;
+        writeView(name, VUES_SE[i]);
+        const { ctx, page, errors } = await open(browser, { width: vw, height: vh, touch: false, view: name });
+        await setTool(page, false, 'measure', true);
+        await setMode(page, 'line');
+        // Pied de l'angle sud-est, pied du tableau de la porte (x = 0,5) :
+        // deux rencontres de trois faces, 3,75 m l'une de l'autre.
+        const angle = project([4.25, 0, 3.25], vw, vh);
+        const porte = project([0.5, 0, 3.25], vw, vh);
+        for (const [dx, dy] of [[5, -4], [-4, 5]]) {
+            await click(page, off(angle, dx, dy));
+            await click(page, off(porte, -dx, dy));
+            const v = readMetres(await waitSummary(page, /\d,\d{2} m/));
+            lus.push(v);
+            if (i === 0 && dx === 5) await shot(page, 'visee-01-angle');
+            await clearMeasure(page);
+        }
+        if (errors.length) check(`visée : vue ${i + 1} sans erreur de page`, false, errors.join(' | '));
+        await ctx.close();
+        rmSync(new URL(`../public/${SCENE}/${name}`, import.meta.url), { force: true });
+    }
+    const bons = lus.filter(v => v !== null && Math.abs(v - 3.75) <= 0.0101).length;
+    check(`visée : accrochage aux angles, angle sud-est → porte 3,75 m (± 1 cm), ${lus.length} visées sur ${VUES_SE.length} vues`,
+        bons === lus.length, lus.map(fmt).join(' · '));
+};
+
+const viseeDehors = async (browser) => {
+    const vw = 1440, vh = 900;
+    const { ctx, page, errors } = await open(browser, { width: vw, height: vh, touch: false });
+    await setTool(page, false, 'measure', true);
+    await setMode(page, 'line');
+
+    // Loupe : au survol, visible, jamais sur la cible.
+    const cible = project([-2.5, 0.5, 3.25], vw, vh);
+    await page.mouse.move(cible[0] - 10, cible[1]);
+    await page.mouse.move(cible[0], cible[1], { steps: 4 });
+    await page.waitForTimeout(600);
+    const loupe = await rect(page, '#toolLoupe');
+    const loupeVue = await shown(page, '#toolLoupe');
+    const couvre = loupe && cible[0] >= loupe.x && cible[0] <= loupe.x + loupe.w && cible[1] >= loupe.y && cible[1] <= loupe.y + loupe.h;
+    check('visée : loupe au survol, à côté de la cible', loupeVue && !couvre, loupe ? `${Math.round(loupe.w)} px` : 'absente');
+    await shot(page, 'visee-02-loupe');
+
+    // Réglages : la loupe s'éteint et se rallume.
+    await setTool(page, false, 'measure', false);
+    await press(page, false, 'settings');
+    const ligne = await shown(page, '#loupeRow') && await shown(page, '#snapRow');
+    await page.click('#loupeRow');
+    await page.waitForTimeout(200);
+    await press(page, false, 'settings');
+    await setTool(page, false, 'measure', true);
+    await page.mouse.move(cible[0] + 20, cible[1]);
+    await page.mouse.move(cible[0], cible[1], { steps: 4 });
+    await page.waitForTimeout(600);
+    const eteinte = !(await shown(page, '#toolLoupe'));
+    await setTool(page, false, 'measure', false);
+    await press(page, false, 'settings');
+    await page.click('#loupeRow');
+    await press(page, false, 'settings');
+    check('visée : réglages « Loupe » et « Accrochage », la loupe s\'éteint', ligne && eteinte);
+    check('visée : aucune erreur de page (dehors)', errors.length === 0, errors.join(' | '));
+    await ctx.close();
+};
+
+// À hauteur d'homme, face à la façade sud : l'égout (arête façade / toit,
+// sous le débord) se voit d'en bas, jamais d'en haut.
+const viseeAplomb = async (browser) => {
+    const vw = 1440, vh = 900;
+    writeView('vue-face.json', { position: [-3.5, 1.6, 9], target: [-3.5, 1.4, 3] });
+    const { ctx, page, errors } = await open(browser, { width: vw, height: vh, touch: false, view: 'vue-face.json' });
+    await setTool(page, false, 'measure', true);
+    await setMode(page, 'line');
+
+    // Pied de façade (arête façade / trottoir), puis Maj près de l'égout :
+    // d'aplomb, l'arête de l'égout donne la hauteur.
+    const pied = project([-3.5, 0, 3.25], vw, vh);
+    const egout = project([-3.5, 2.6, 3.25], vw, vh);
+    await click(page, off(pied, 2, -3));
+    await page.keyboard.down('Shift');
+    await page.mouse.move(egout[0] + 6, egout[1] + 5, { steps: 3 });
+    await page.waitForTimeout(400);
+    await shot(page, 'visee-03-aplomb');
+    const repere = await text(page, '.tool-constraint');
+    await page.mouse.click(egout[0] + 6, egout[1] + 5);
+    await page.keyboard.up('Shift');
+    await page.waitForTimeout(400);
+    const h = readMetres(await waitSummary(page, /\d,\d{2} m/));
+    check('visée : Maj d\'aplomb, pied → égout 2,60 m (± 1 cm)', h !== null && Math.abs(h - 2.6) <= 0.0101, `${fmt(h)} m · ${oneLine(repere)}`);
+    await clearMeasure(page);
+
+    check('visée : aucune erreur de page (face)', errors.length === 0, errors.join(' | '));
+    await ctx.close();
+    rmSync(new URL(`../public/${SCENE}/vue-face.json`, import.meta.url), { force: true });
+};
+
+const viseeSejour = async (browser) => {
+    const vw = 1440, vh = 900;
+    const { ctx, page, errors } = await open(browser, { width: vw, height: vh, touch: false, view: 'sejour.json' });
+    await setTool(page, false, 'measure', true);
+
+    // Hauteur sous plafond : un clic au sol.
+    await setMode(page, 'height');
+    await click(page, project([-2.6, 0, 1.2], vw, vh));
+    const h = readMetres(await waitSummary(page, /\d,\d{2} m/));
+    check('visée : hauteur sous plafond 2,50 m (± 1 cm)', h !== null && Math.abs(h - 2.5) <= 0.0101, `${fmt(h)} m`);
+    await shot(page, 'visee-04-hauteur');
+    await clearMeasure(page);
+
+    // Mur à mur : mur ouest → cloison (3,46 m), mur sud → mur nord (6,00 m).
+    await setMode(page, 'wall');
+    await click(page, project([-4, 1.0, 1.6], vw, vh));
+    const w1 = readMetres(await waitSummary(page, /\d,\d{2} m/));
+    await shot(page, 'visee-05-mur-a-mur');
+    await clearMeasure(page);
+    await click(page, project([-2.3, 0.5, 3], vw, vh));
+    const w2 = readMetres(await waitSummary(page, /\d,\d{2} m/));
+    await clearMeasure(page);
+    check('visée : mur à mur 3,46 m et 6,00 m (± 1 cm)',
+        w1 !== null && Math.abs(w1 - 3.46) <= 0.0101 && w2 !== null && Math.abs(w2 - 6) <= 0.0101, `${fmt(w1)} m · ${fmt(w2)} m`);
+
+    // Angle : mur ouest puis mur sud, d'équerre.
+    await setMode(page, 'angle');
+    await click(page, project([-4, 1.2, 1.4], vw, vh));
+    await click(page, project([-3.3, 0.5, 3], vw, vh));
+    const angle = await waitSummary(page, /\d+,\d°/);
+    const a = readDegrees(angle);
+    const shell = await text(page, '#toolShell');
+    check('visée : angle des murs 90,0°, « d\'équerre »', a !== null && Math.abs(a - 90) <= 0.05 && /équerre/i.test(shell), `${angle} · ${/D'équerre\s*Oui/i.test(shell.replace(/\n/g, ' ')) ? 'd\'équerre' : oneLine(shell).slice(0, 80)}`);
+    await shot(page, 'visee-06-angle');
+    await clearMeasure(page);
+
+    // Un sommet déplacé reste sur le mur : on le glisse le long du mur sud.
+    await setMode(page, 'line');
+    const a3 = [-3.5, 0.5, 3], b3 = [-2.4, 0.5, 3];
+    await click(page, project(a3, vw, vh));
+    await click(page, project(b3, vw, vh));
+    const avant = await waitSummary(page, /\d,\d{2} m/);
+    const bs = project(b3, vw, vh);
+    const drop = [bs[0] + 70, bs[1] - 8];
+    await page.mouse.move(bs[0], bs[1]);
+    await page.waitForTimeout(200);
+    await page.mouse.down();
+    await page.mouse.move(drop[0], drop[1], { steps: 12 });
+    await page.waitForTimeout(300);
+    await page.mouse.up();
+    // Le dernier pointage (rendu logiciel : lent) pose le point : on attend
+    // que la valeur ne bouge plus.
+    let stable = '', prev = null;
+    for (let k = 0; k < 20 && stable !== prev; k++) {
+        prev = stable;
+        await page.waitForTimeout(500);
+        stable = await summary(page);
+    }
+    const attendu = dist3(a3, hitZ(unproject(drop, vw, vh), 3));
+    const lu = readMetres(await summary(page));
+    check(`visée : sommet glissé, resté sur le mur (${fr2(attendu)} m attendus, ± 2 cm)`, lu !== null && Math.abs(lu - attendu) <= 0.02, `${fmt(lu)} m (avant : ${avant}, 1,10 m attendus)`);
+    await shot(page, 'visee-07-glisse');
+    check('visée : aucune erreur de page (séjour)', errors.length === 0, errors.join(' | '));
+    await ctx.close();
+};
+
+const viseeTelephone = async (browser) => {
+    const vw = 390, vh = 844;
+    const { ctx, page, errors } = await open(browser, { width: vw, height: vh, touch: true });
+    await page.touchscreen.tap(5, vh / 2);
+    await page.waitForTimeout(400);
+    await setTool(page, true, 'measure', true);
+
+    // Appui long : la loupe paraît, au-dessus du doigt.
+    const cdp = await ctx.newCDPSession(page);
+    const p = project([1.0, 0.5, 3.25], vw, vh);
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: p[0], y: p[1] }] });
+    await page.waitForTimeout(900);
+    const loupe = await rect(page, '#toolLoupe');
+    const vue = await shown(page, '#toolLoupe');
+    await shot(page, 'visee-08-tel-loupe');
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await page.waitForTimeout(800);
+    const couvre = loupe && p[0] >= loupe.x && p[0] <= loupe.x + loupe.w && p[1] >= loupe.y && p[1] <= loupe.y + loupe.h;
+    check('visée tel : appui long, loupe hors du doigt', vue && !couvre, loupe ? `loupe à ${Math.round(p[1] - (loupe.y + loupe.h))} px au-dessus` : 'absente');
+
+    // Feuille ouverte : « Point suivant » libre, d'aplomb, à plat.
+    const handle = await rect(page, '#toolShell .tool-shell-handle');
+    if (handle && handle.w) await tap(page, true, [handle.x + handle.w / 2, handle.y + handle.h / 2]);
+    const feuille = await text(page, '#toolShell');
+    check('visée tel : boutons D\'aplomb et À plat', /D'aplomb/.test(feuille) && /À plat/.test(feuille), oneLine(feuille).slice(0, 120));
+    await shot(page, 'visee-09-tel-feuille');
+    check('visée tel : aucune erreur de page', errors.length === 0, errors.join(' | '));
+    await ctx.close();
+};
+
+// RECETTE=socle, visee, ou les parties une à une (dehors, aplomb, sejour,
+// telephone, angles), séparées par des virgules.
+const QUOI = (process.env.RECETTE ?? 'socle,visee').split(',');
+const veut = (...noms) => noms.some(n => QUOI.includes(n));
 const browser = await chromium.launch({ args: ARGS });
 try {
-    await desktop(browser);
-    await phone(browser, 390, 844, 'tel');
-    await phone(browser, 844, 390, 'paysage');
-    await english(browser);
+    if (veut('socle')) {
+        await desktop(browser);
+        await phone(browser, 390, 844, 'tel');
+        await phone(browser, 844, 390, 'paysage');
+        await english(browser);
+    }
+    if (veut('visee', 'dehors')) await viseeDehors(browser);
+    if (veut('visee', 'aplomb')) await viseeAplomb(browser);
+    if (veut('visee', 'sejour')) await viseeSejour(browser);
+    if (veut('visee', 'telephone')) await viseeTelephone(browser);
+    if (veut('visee', 'angles')) await viseeAngles(browser);
 } finally {
     await browser.close();
 }

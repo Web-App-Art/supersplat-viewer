@@ -4007,39 +4007,44 @@ $phone-bar: 64px;
     }
 }
 
-.tool-aim {
+// Lot B : loupe, repère d'accrochage et contrainte, posés sur la scène.
+.tool-loupe {
     position: fixed;
-    width: 34px;
-    height: 34px;
-    margin: -17px 0 0 -17px;
+    width: 132px;
+    height: 132px;
     border: 2px solid $tool-accent;
     border-radius: 50%;
-    box-shadow: 0 0 0 1px rgba(black, 0.6), inset 0 0 0 1px rgba(black, 0.6);
+    box-shadow: 0 0 0 1px rgba(black, 0.7), 0 6px 20px rgba(black, 0.45);
+    background: #09090b;
+    pointer-events: none;
+    z-index: 1003;
+}
+
+.tool-snap {
+    position: fixed;
+    width: 36px;
+    height: 36px;
     pointer-events: none;
     z-index: 1002;
+}
 
-    &::before,
-    &::after {
-        content: '';
-        position: absolute;
-        background: $tool-accent;
-    }
+.tool-constraint {
+    position: fixed;
+    padding: 2px 7px;
+    border-radius: 5px;
+    background: rgba(black, 0.75);
+    color: $tool-accent;
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+    pointer-events: none;
+    z-index: 1002;
+}
 
-    &::before {
-        left: 50%;
-        top: 6px;
-        bottom: 6px;
-        width: 2px;
-        margin-left: -1px;
-    }
-
-    &::after {
-        top: 50%;
-        left: 6px;
-        right: 6px;
-        height: 2px;
-        margin-top: -1px;
-    }
+.tool-loupe.hidden,
+.tool-snap.hidden,
+.tool-constraint.hidden {
+    display: none;
 }
 
 // ── Panneau commun ──
@@ -4189,6 +4194,19 @@ $phone-bar: 64px;
         text-align: right;
         font-variant-numeric: tabular-nums;
         color: $tool-text-strong;
+    }
+}
+
+// Choix qui prend toute la largeur (façon de mesurer).
+.shell-field-wide {
+    > .tool-seg {
+        flex: 1 1 auto;
+
+        // Les libellés (« Point à point ») prennent la place qu'il leur faut.
+        .tool-seg-btn {
+            flex: 1 1 auto;
+            padding: 5px 6px;
+        }
     }
 }
 

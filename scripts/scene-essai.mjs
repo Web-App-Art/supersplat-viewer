@@ -3,12 +3,17 @@
 // splats gaussiens, dont on connaît les vraies cotes, qui sert de vérité de
 // terrain.
 //
-//   maison 8,00 × 6,00 m (murs de 25 cm), égout à 2,60 m, faîtage à 4,10 m ;
+//   maison de 8,00 × 6,00 m à l'intérieur, murs de 25 cm (8,50 × 6,50 m
+//   dehors), égout à 2,60 m au-dessus du trottoir, faîtage à 4,10 m ;
+//   trottoir plat (y = 0) d'un mètre autour de la maison (lot B : le pied de
+//   façade est une arête nette) ;
 //   dalle intérieure avec un creux de 18 mm et une bosse de 8 mm ;
+//   séjour (pièce ouest, x de −4,00 à −0,54) sous un plafond plat à 2,50 m ;
 //   tas de gravier dehors, table dans la pièce est.
 //
 // Usage : node scripts/scene-essai.mjs [dossier]   (défaut public/essai/maison)
-// Écrit scene.ply et settings.json ; `public/` est ignoré par git.
+// Écrit scene.ply, settings.json (vue de dehors) et sejour.json (vue depuis
+// le séjour) ; `public/` est ignoré par git.
 
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -57,12 +62,20 @@ const grid = (u0, u1, v0, v1, d, visit) => {
 const W = 8.0, D = 6.0, H = 2.6, T = 0.25, d = 0.035;
 const ground = (u, v) => -0.05 + 0.03 * u + 0.02 * Math.sin(v * 0.6);
 
-// Terrain en pente douce, hors emprise de la maison, et allée de gravier.
+// Terrain en pente douce, hors emprise de la maison et du trottoir, et
+// allée de gravier.
+const SIDEWALK = 1.0;
 grid(-11, 11, -9, 9, 0.07, (u, v) => {
-    if (Math.abs(u) < W / 2 + T && Math.abs(v) < D / 2 + T) return;
+    if (Math.abs(u) < W / 2 + T + SIDEWALK && Math.abs(v) < D / 2 + T + SIDEWALK) return;
     const path = Math.abs(u - 1.0) < 0.9 && v > 3.2;
     const c = path ? [0.62, 0.6, 0.56] : [0.33 + 0.05 * Math.sin(u * 1.3 + v), 0.45 + 0.06 * Math.cos(v * 0.9), 0.22];
     add(u, ground(u, v), v, [0, 1, 0], c, 0.07);
+});
+
+// Trottoir plat autour de la maison : le pied de façade est à y = 0.
+grid(-W / 2 - T - SIDEWALK, W / 2 + T + SIDEWALK, -D / 2 - T - SIDEWALK, D / 2 + T + SIDEWALK, 0.04, (u, v) => {
+    if (Math.abs(u) < W / 2 + T && Math.abs(v) < D / 2 + T) return;
+    add(u, 0, v, [0, 1, 0], [0.6, 0.6, 0.58], 0.04);
 });
 
 // Dalle intérieure carrelée : creux de 18 mm près de (1,5 ; 0,5), bosse de 8 mm.
@@ -107,18 +120,22 @@ for (const [x, n] of [[0.5, [1, 0, 0]], [1.5, [-1, 0, 0]]]) {
 }
 
 // Toit à deux pans, faîtage selon x, débord de 40 cm, pan sud un peu affaissé.
+// Le dessus du pan passe par le haut des façades (y = H en z = ±(D/2 + T)) :
+// l'égout est l'arête façade / toit, à 2,60 m.
 const ridge = H + 1.5;
 const half = D / 2 + T + 0.4;
-const slopeLen = Math.hypot(half, ridge - H);
+const k = (ridge - H) / (D / 2 + T);
+const slopeLen = Math.hypot(half, k * half);
 for (const sgn of [1, -1]) {
-    const len = Math.hypot(half, ridge - (H - 0.15));
-    const nrm = [0, half / len, sgn * (ridge - (H - 0.15)) / len];
+    const nl = Math.hypot(1, k);
+    const nrm = [0, 1 / nl, sgn * k / nl];
     grid(-W / 2 - T - 0.4, W / 2 + T + 0.4, 0, slopeLen, d, (a, s) => {
         const t = s / slopeLen;
-        let y = (H - 0.15) + (ridge - (H - 0.15)) * t;
+        const z = half * (1 - t);
+        let y = H + k * (D / 2 + T - z);
         if (sgn === 1) y -= 0.035 * Math.sin(Math.PI * t) * Math.exp(-((a - 0.5) ** 2) / (2 * 2.5 ** 2));
-        y += 0.012 * Math.sin(a * 2 * Math.PI / 0.22);
-        add(a, y, sgn * half * (1 - t), nrm, [0.66 + 0.06 * Math.sin(a * 2 * Math.PI / 0.22), 0.36, 0.26], d);
+        y += 0.006 * Math.sin(a * 2 * Math.PI / 0.22);
+        add(a, y, sgn * z, nrm, [0.66 + 0.06 * Math.sin(a * 2 * Math.PI / 0.22), 0.36, 0.26], d);
     });
 }
 // Pignons triangulaires.
@@ -127,6 +144,10 @@ for (const [sx, nx] of [[W / 2 + T, 1], [-W / 2 - T, -1]]) {
         if (y < H + (ridge - H) * (1 - Math.abs(z) / (D / 2 + T))) add(sx, y, z, [nx, 0, 0], ext, d);
     });
 }
+
+// Plafond plat du séjour à 2,50 m (pièce ouest, jusqu'à la cloison).
+const CEILING = 2.5;
+grid(-W / 2, -0.54, -D / 2, D / 2, d, (u, v) => add(u, CEILING, v, [0, -1, 0], [0.95, 0.95, 0.94], d));
 
 // Tas de gravier dehors, centré en (6,5 ; 5).
 grid(4.6, 8.4, 3.1, 6.9, 0.04, (u, v) => {
@@ -173,7 +194,7 @@ splats.forEach(([x, y, z, nx0, ny0, nz0, r, g, b, spacing], i) => {
 
 mkdirSync(out, { recursive: true });
 writeFileSync(join(out, 'scene.ply'), Buffer.concat([Buffer.from(header), Buffer.from(data.buffer)]));
-writeFileSync(join(out, 'settings.json'), `${JSON.stringify({
+const settings = camera => `${JSON.stringify({
     version: 2,
     tonemapping: 'none',
     highPrecisionRendering: false,
@@ -186,8 +207,12 @@ writeFileSync(join(out, 'settings.json'), `${JSON.stringify({
         fringing: { enabled: false, intensity: 0.5 }
     },
     animTracks: [],
-    cameras: [{ initial: { position: [9.5, 5.5, 11.5], target: [0.5, 1.2, 0], fov: 55 } }],
+    cameras: [{ initial: camera }],
     annotations: [],
     startMode: 'default'
-}, null, 2)}\n`);
+}, null, 2)}\n`;
+writeFileSync(join(out, 'settings.json'), settings({ position: [9.5, 5.5, 11.5], target: [0.5, 1.2, 0], fov: 55 }));
+// Depuis le séjour, dans l'angle nord-est, vers le sud-ouest : sol, plafond,
+// mur ouest, mur sud et sa fenêtre.
+writeFileSync(join(out, 'sejour.json'), settings({ position: [-1.0, 1.6, -2.4], target: [-3.2, 1.0, 1.6], fov: 75 }));
 console.log(`${n} splats, ${(data.byteLength / 1e6).toFixed(1)} Mo -> ${out}/scene.ply`);

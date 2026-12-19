@@ -123,6 +123,7 @@ class PointTool {
             // En sélection du zéro, un clic sur un point existant vise le
             // modèle dessous au lieu de saisir le point.
             getDraggablePoints: () => (this.pickMode === 'point' ? this.points.map(p => p.pos) : []),
+            dragOnSurface: () => true,
             // Le « tracé en cours » de cet outil est la visée du zéro ou de
             // l'axe : clic droit et Échap l'annulent.
             isTracing: () => this.pickMode !== 'point',
