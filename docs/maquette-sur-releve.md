@@ -134,3 +134,50 @@ Une PR par lot vers `dev`, avec la PR du même lot dans `artlight`. Le visualisa
 AVANT le site, le CRM et l'espace client ; un visualisateur plus ancien ignore `maquettes` et
 `maquettesApi=`, l'outil n'apparaît simplement pas. L'origine du visualisateur doit pouvoir lire
 le bucket des maquettes (CORS, geste de Maxime décrit dans la spec).
+
+## 9. Lot A : fait, écarts
+
+Fait le 19/12/2026 (TKT-468), branche `claude/project-thread-j898jc`. Modules sous
+`src/maquette/` : `superposition.ts` (lecture du fichier), `pose.ts`, `modele.ts` (assemblage
+en repère du moteur), `pointage.ts` (rayon, sommet et arête proches), `coupe.ts` (section par un
+plan, passage dans le repère du profil), `couche.ts` (rendu), `sources.ts`, `accroche.ts`
+(registre lu par la visée et la Coupe), `classes.ts`, `outil.ts`. Bancs :
+`tests/superposition.test.mjs`, `pose.test.mjs`, `pointage.test.mjs`,
+`maquette-sources.test.mjs` (81 tests du fork passent) ; recette `RECETTE=maquette` de
+`scripts/recette-outils.mjs`, 16 sur 16.
+
+Mesuré sur la maison d'essai : la Mesure entre les deux angles de la façade lit 8,50 m avec la
+maquette (accrochée à ses arêtes), 8,44 m sans (splats) ; une pose décalée de 30 cm et tournée
+de 2° revient, par trois points, à 3 mm et 0,016° de la pose juste (écart du troisième point
+0,4 cm).
+
+Écarts à ce qui est écrit plus haut :
+
+- **Pose par le géoréférencement : l'échelle s'applique aussi aux hauteurs**, comme
+  IfcMapConversion le veut ; « l'échelle ne s'applique pas aux hauteurs » (§4) est faux. Sans
+  effet mesurable sur une maison (0,5 mm sur 10 m à 0,99995).
+- **Affinage sur les murs** : écrit et testé (`affinerSurMurs`), PAS proposé dans l'outil. Il
+  sera branché après l'essai sur la visite de JNM, s'il améliore la médiane sur un vrai relevé.
+- **Coupe** : calque `COUPE_MAQUETTE` (anglais `SECTION_MODEL`), aux noms des autres calques de
+  la Coupe, et non `MAQUETTE`. La section est dessinée sur le profil par-dessus les points, en
+  magenta, et refaite quand la maquette change (affichée, masquée, niveau ou catégorie,
+  événement `maquette:dessin`). Elle suit les catégories et niveaux masqués, pas le rideau.
+- **Rayons de pointage en pixels CSS** : `camera.screenToWorld` de PlayCanvas attend des pixels
+  CSS (`clientWidth`), pas ceux du canevas. `rayPlaneHit` de `tool-pointer-handler.ts` et
+  `translate-gizmo.ts` multiplient par `canvas.width / rect.width` : sans effet à
+  `deviceScaleFactor` 1, à vérifier sur un écran Retina (défaut possible, antérieur au lot,
+  non corrigé ici).
+- **En local, une pose donnée n'est jamais « validée »** (`poseValidee: false`) : la validation
+  est un geste du CRM.
+- **Fiche avant les réglages** dans le panneau : c'est ce qu'on vient de toucher. Nombres
+  écrits dans la langue de la page (`formatNumber`).
+- **Remarque venue d'un élément demandé par la page** (`artlight:maquette-aller`) : `point` et
+  `normale` sont nuls (aucun impact) ; la page place la remarque au centre de l'élément.
+- **Passage en nuage de points** : `content-mode.ts` gagne `ajouterEtatAdresse` ; l'outil y
+  garde `maquette=<id>` (et en local `maquette=<url>` et la pose calée). `vueIfc` et `element`
+  ne suivent pas (la caméra suit déjà `view`). Non joué par la recette (la scène d'essai n'a
+  pas de nuage) : à voir sur JNM.
+- **Recette** : `scene-essai.mjs` ne fabrique pas de copie décalée ; la pose décalée est donnée
+  dans la liste de la page hôte d'essai (ou par `maquettePose=` en local).
+- **Visée** : l'accroche de la maquette ne vaut que si elle tombe dans le rayon de visée
+  (`within`) ; pendant un calage, elle est coupée (le relevé seul répond).

@@ -57,6 +57,19 @@ const applyViewParam = (settings: ExperienceSettings, param: string | null): boo
     return true;
 };
 
+// ARTLIGHT (TKT-468) : ce que les outils gardent dans l'adresse quand on
+// passe d'un contenu à l'autre (la maquette affichée et sa pose).
+const etatsAdresse: ((url: URL) => void)[] = [];
+
+/**
+ * Déclare un outil qui garde son état dans l'adresse au changement de contenu.
+ *
+ * @param {(url: URL) => void} f - Écrit l'état de l'outil dans l'adresse.
+ */
+const ajouterEtatAdresse = (f: (url: URL) => void) => {
+    etatsAdresse.push(f);
+};
+
 /**
  * URL de la même scène avec l'autre contenu, la caméra à la même pose.
  *
@@ -87,7 +100,8 @@ const contentModeUrl = (mode: ContentMode, camera: Camera, cameraMode: CameraMod
     }
     // La pose d'arrivée d'un portail ne doit pas écraser celle-ci.
     url.searchParams.delete('arrive');
+    for (const f of etatsAdresse) f(url);
     return url.href;
 };
 
-export { ORBIT_PARAM, VIEW_PARAM, applyViewParam, contentModeUrl };
+export { ORBIT_PARAM, VIEW_PARAM, ajouterEtatAdresse, applyViewParam, contentModeUrl };

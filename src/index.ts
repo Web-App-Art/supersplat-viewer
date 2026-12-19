@@ -470,6 +470,7 @@ const main = async (canvas: HTMLCanvasElement, settingsJson: any, config: Config
         pointMode: false,
         sectionMode: false,
         relevesMode: false,
+        maquetteMode: false,
         insideBuilding: false,
         speedLevel: loadSpeedLevel(sceneKey, config.speed),
         fov: loadFov(sceneKey, parseFov(settings.cameras[0]?.initial?.fov) ?? config.defaultFov),

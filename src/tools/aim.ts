@@ -17,6 +17,7 @@ import { closestOnLineToRay, distance, rayPlane } from './geometry';
 import type { P3 } from './geometry';
 import { centersInSphere, centerTolerance, seenReach, visibleOnly } from './near-centers';
 import { detectSnapFeatures, SNAP_DEFAULTS, snapTolerance } from './snap-detect';
+import { accrocheMaquette } from '../maquette/accroche';
 
 type SnapKind = 'point' | 'corner' | 'edge' | 'surface';
 type Constraint = 'plumb' | 'level' | 'perpendicular';
@@ -489,6 +490,17 @@ class Aim {
         if (!result) {
             const pos = await this.picker.pick(x, y);
             if (pos) result = { position: pos.clone(), raw: pos.clone(), normal: null, snap: null, constraint: null };
+        }
+
+        // ARTLIGHT (TKT-468) : la maquette affichée prête ses sommets, puis ses
+        // arêtes, avant les angles et arêtes lus dans les splats.
+        if (snapping && !req.surfaceOnly && result?.snap !== 'point') {
+            const ray = this.rayAt(req);
+            const m = ray ? accrocheMaquette(ray.origin, ray.dir) : null;
+            if (m && this.within(m.point, req) && (m.sorte === 'sommet' || result?.snap !== 'corner')) {
+                const p = toVec(m.point);
+                result = { position: p, raw: result?.raw ?? p.clone(), normal: result?.normal ?? null, snap: m.sorte === 'sommet' ? 'corner' : 'edge', constraint: null };
+            }
         }
 
         return this.constrain(result, req);

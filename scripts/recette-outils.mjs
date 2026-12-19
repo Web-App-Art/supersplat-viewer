@@ -20,6 +20,14 @@
 // visées sur cinq vues). RECETTE=socle ou RECETTE=visee pour n'en jouer
 // qu'une moitié.
 //
+// Maquette sur le relevé (TKT-468, RECETTE=maquette ; MAQUETTE_PARTIE=hote
+// pour la seule page hôte) : trois affichages et rideau, fiche du mur sud,
+// Mesure accrochée aux coins de la maquette (8,50 m hors tout), section de
+// la maquette dans la Coupe et son DXF (calque COUPE_MAQUETTE), calage par
+// trois points d'une pose décalée de 30 cm et 2° (moins de 5 cm et 0,3°),
+// liste des maquettes, élément demandé et remarque par la page hôte.
+// Voir docs/maquette-sur-releve.md.
+//
 // Voir docs/outils-v2.md, §2.8 et §3.6.
 
 import { createRequire } from 'node:module';
@@ -1291,7 +1299,219 @@ window.addEventListener('message', (e) => {
     }
 };
 
-const QUOI = (process.env.RECETTE ?? 'socle,visee,carnet,zone,coupe,lotf').split(',');
+// Maquette sur le relevé (TKT-468, lot A) : la maquette de la maison
+// (public/essai/maison/maquette.glb, posée par node scripts/scene-essai.mjs)
+// tombe sur les splats avec la pose identité. Repère source de la scène
+// (celui par défaut, coordinates.ts) : moteur (x, y, z) → source (−x, z, y).
+const POSE_ID = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
+const ROT_DECALE = 2 * Math.PI / 180;
+const POSE_DECALEE = [
+    Math.cos(ROT_DECALE), -Math.sin(ROT_DECALE), 0, 0.30,
+    Math.sin(ROT_DECALE), Math.cos(ROT_DECALE), 0, 0.20,
+    0, 0, 1, 0
+];
+const versMoteur = ([sx, sy, sz]) => [-sx, sz, sy];
+const poser = (pose, [x, y, z]) => [
+    pose[0] * x + pose[1] * y + pose[2] * z + pose[3],
+    pose[4] * x + pose[5] * y + pose[6] * z + pose[7],
+    pose[8] * x + pose[9] * y + pose[10] * z + pose[11]
+];
+const MAQUETTE_URL = `./${SCENE}/maquette.glb`;
+const outilMaquette = page => text(page, '#toolShell');
+const cliquerTexte = async (page, re) => {
+    const ok = await page.evaluate((src) => {
+        const r = new RegExp(src);
+        const b = [...document.querySelectorAll('#toolShell button, #toolShell [role="switch"]')].find(x => r.test(x.innerText || x.getAttribute('aria-label') || ''));
+        b?.click();
+        return !!b;
+    }, re.source);
+    await page.waitForTimeout(500);
+    return ok;
+};
+
+const maquette = async (browser) => {
+    const vw = 1440, vh = 900;
+    // 1. Raccourci local : la maquette s'ouvre d'elle-même, posée.
+    if (process.env.MAQUETTE_PARTIE !== 'hote') {
+        const { ctx, page, errors } = await open(browser, { width: vw, height: vh, touch: false });
+        await page.goto(`${page.url()}&maquette=${encodeURIComponent(MAQUETTE_URL)}&maquettePose=${POSE_ID.join(',')}`, { waitUntil: 'load' });
+        await page.waitForFunction(() => !document.querySelector('#controlsWrap')?.classList.contains('hidden'), null, { timeout: 120000 });
+        await page.waitForFunction(() => /Arêtes/.test(document.querySelector('#toolShell')?.innerText ?? ''), null, { timeout: 60000 });
+        await page.waitForTimeout(1500);
+        check('maquette : bouton dans la barre et outil ouvert de lui-même', await isOn(page, 'maquette'));
+        const t0 = await outilMaquette(page);
+        check('maquette : trois affichages et le rideau', /Arêtes/.test(t0) && /Fantôme/.test(t0) && /Pleine/.test(t0) && /Rideau/i.test(t0), oneLine(t0).slice(0, 160));
+        check('maquette : pose donnée, à vérifier', /vérifi/i.test(t0), oneLine(t0).slice(0, 120));
+        await shot(page, 'maquette-01-aretes');
+        for (const [nom, re] of [['fantome', /^Fantôme$/], ['pleine', /^Pleine$/]]) {
+            const ok = await cliquerTexte(page, re);
+            await page.waitForTimeout(800);
+            check(`maquette : affichage ${nom}`, ok);
+            await shot(page, `maquette-02-${nom}`);
+        }
+        await cliquerTexte(page, /^Arêtes$/);
+        const rideau = await cliquerTexte(page, /Rideau/i);
+        await page.mouse.move(vw / 2 - 150, vh / 2);
+        await page.waitForTimeout(900);
+        check('maquette : rideau', rideau);
+        await shot(page, 'maquette-03-rideau');
+        await cliquerTexte(page, /Rideau/i);
+
+        // Fiche d'un élément : le mur sud, sous la fenêtre.
+        const mur = project([-3.7, 0.35, 3.25], vw, vh);
+        await page.mouse.click(mur[0], mur[1]);
+        await page.waitForTimeout(900);
+        const fiche = await outilMaquette(page);
+        check('maquette : un clic sur le mur sud ouvre sa fiche', /Mur sud/i.test(fiche) && /M1/.test(fiche), oneLine(fiche).slice(0, 160));
+        await shot(page, 'maquette-04-fiche');
+
+        // Mesure : accrochée aux coins de la maquette (8,50 m hors tout).
+        await setTool(page, false, 'maquette', false);
+        await press(page, false, 'measure');
+        for (const pt of [[4.22, 1.0, 3.25], [-4.22, 1.0, 3.25]].map(q => project(q, vw, vh))) {
+            await page.mouse.move(pt[0] - 10, pt[1]);
+            await page.mouse.move(pt[0], pt[1], { steps: 3 });
+            await page.waitForTimeout(700);
+            await page.mouse.click(pt[0], pt[1]);
+            await page.waitForTimeout(900);
+        }
+        await page.waitForTimeout(1200);
+        const mesure = await text(page, '#toolShell');
+        check('maquette : la mesure s\'accroche aux coins de la maquette (8,50 m)', /8,50\s*m/.test(mesure), oneLine(mesure).slice(0, 120));
+        await shot(page, 'maquette-05-mesure');
+
+        // Coupe : la section de la maquette sur le profil et dans le DXF.
+        await setTool(page, false, 'measure', false);
+        await press(page, false, 'section');
+        const c = project([2.5, 1.2, 3.25], vw, vh);
+        await page.mouse.move(vw - 5, 5);
+        await page.waitForTimeout(500);
+        await page.mouse.click(c[0], c[1]);
+        await page.waitForSelector('#sectionPanel', { timeout: 30000 });
+        await page.waitForTimeout(4000);
+        await shot(page, 'maquette-06-coupe');
+        const dxf = (await download(page, () => page.getByRole('button', { name: /Dessin DXF/ }).first().click()).catch(() => null))?.text;
+        check('maquette : la coupe exporte la section de la maquette (calque COUPE_MAQUETTE)', !!dxf && /COUPE_MAQUETTE/.test(dxf) && /\bLWPOLYLINE\b|\bLINE\b/.test(dxf), dxf ? `${(dxf.match(/COUPE_MAQUETTE/g) ?? []).length} mentions` : 'pas de DXF');
+        check('maquette : aucune erreur de page', errors.length === 0, errors.join(' | '));
+        await ctx.close();
+
+        // Visite réglée sur « essentiels » : la maquette reste proposée.
+        const e = await open(browser, { width: vw, height: vh, touch: false });
+        await e.page.goto(`${e.page.url()}&outils=essentiels&maquette=${encodeURIComponent(MAQUETTE_URL)}&maquettePose=${POSE_ID.join(',')}`, { waitUntil: 'load' });
+        await e.page.waitForFunction(() => /Arêtes/.test(document.querySelector('#toolShell')?.innerText ?? ''), null, { timeout: 120000 });
+        await press(e.page, false, 'maquette');
+        const barre = await e.page.evaluate(() => [...document.querySelectorAll('#toolDock .dockTool')].filter(b => !b.classList.contains('hidden')).map(b => b.id));
+        check('maquette : « essentiels » garde Mesure et Maquette seules parmi les outils', barre.join() === 'measure,maquette,releves,toolUndo,info', barre.join());
+        await e.ctx.close();
+    }
+
+    // 2. Page hôte : liste des maquettes, calage par trois points d'une pose
+    // décalée de 30 cm et 2°, fiche partie vers la page, élément demandé.
+    {
+        const ctx = await browser.newContext({ viewport: { width: vw, height: vh }, locale: 'fr-FR', deviceScaleFactor: 1 });
+        const page = await ctx.newPage();
+        const errors = [];
+        page.on('pageerror', e => errors.push(e.message));
+        const viewer = `${BASE}?content=./${SCENE}/scene.ply&settings=./${SCENE}/settings.json&webgl&nointro&lang=fr`;
+        const liste = {
+            format: 'artlight.maquettes/1',
+            maquettes: [{
+                id: 'm1',
+                titre: 'Maison (essai)',
+                url: new URL(MAQUETTE_URL, BASE).href,
+                pose: POSE_DECALEE,
+                poseValidee: false,
+                lienMaquette: 'http://localhost:3008/affaires/a/maquette/m1',
+                ecarts: null,
+                droits: { caler: true, relire: true }
+            }]
+        };
+        await page.route(`${BASE}hote-essai.html`, route => route.fulfill({
+            contentType: 'text/html',
+            body: `<!doctype html><html><body style="margin:0">
+<iframe id="v" src="${viewer}" style="border:0;width:100vw;height:100vh"></iframe>
+<script>
+window.recu = [];
+window.addEventListener('message', (e) => {
+  if (e.source !== document.getElementById('v').contentWindow) return;
+  window.recu.push(e.data && e.data.image ? { ...e.data, image: e.data.image.slice(0, 30) } : e.data);
+  if (e.data && e.data.type === 'artlight:pret') e.source.postMessage({ type: 'artlight:config', maquettes: ${JSON.stringify(liste)}, ouvrirMaquette: 'm1' }, '*');
+});
+window.envoyer = d => document.getElementById('v').contentWindow.postMessage(d, '*');
+</script></body></html>`
+        }));
+        await page.goto(`${BASE}hote-essai.html`, { waitUntil: 'load' });
+        const frame = page.frames().find(f => f !== page.mainFrame());
+        await frame.waitForFunction(() => /Recaler/.test(document.querySelector('#toolShell')?.innerText ?? ''), null, { timeout: 120000 });
+        await page.waitForTimeout(1500);
+        check('hôte : la maquette de la liste s\'ouvre, pose à vérifier', /vérifi/i.test(await frame.evaluate(() => document.querySelector('#toolShell')?.innerText ?? '')));
+        await page.screenshot({ path: join(OUT, 'maquette-07-hote-decalee.png') });
+
+        // Calage : coin de la maquette (là où la pose décalée l'affiche),
+        // puis le même coin sur le relevé. Trois coins au pied des murs.
+        await frame.evaluate(() => [...document.querySelectorAll('#toolShell button')].find(b => /Recaler/.test(b.innerText))?.click());
+        await page.waitForTimeout(600);
+        // panneau replié : le troisième coin est derrière lui
+        await frame.click('#toolShell .tool-shell-collapse');
+        await page.waitForTimeout(500);
+        // repère IFC : pieds des coins sud-est, sud-ouest de la façade vue de
+        // face, et du bout du pignon (moteur (4,25 ; 0 ; −3,25))
+        const coins = [[-4.25, 3.25, 0], [4.25, 3.25, 0], [-4.25, -3.25, 0]];
+        // un peu au-dessus du pied et vers l'intérieur de la façade, pour
+        // toucher le mur et laisser l'accroche trouver le coin
+        const dedans = [[0.06, 0, 0.06], [-0.06, 0, 0.06], [0, 0.06, 0.06]];
+        const etapes = [];
+        const consigne = () => frame.evaluate(() => document.querySelector('.tool-hint')?.innerText.split('\n').join(' ') ?? '');
+        for (let i = 0; i < 3; i++) {
+            const vise = coins[i].map((v, k) => v + dedans[i][k]);
+            const m = project(versMoteur(poser(POSE_DECALEE, vise)), vw, vh);
+            // chaque clic attend que la consigne passe à l'étape suivante :
+            // le point du relevé est cherché de façon asynchrone
+            const attendre = async (re) => {
+                await frame.waitForFunction(src => new RegExp(src).test(document.querySelector('.tool-hint')?.innerText ?? ''), re.source, { timeout: 15000 }).catch(() => undefined);
+                await page.waitForTimeout(300);
+            };
+            await page.mouse.click(m[0], m[1]);
+            await attendre(new RegExp(`relevé \\(point ${i + 1}\\)`));
+            etapes.push(`M${i + 1} ${m.join(',')} ${await consigne()}`);
+            const r = project(versMoteur(vise), vw, vh);
+            await page.mouse.move(r[0] - 8, r[1]);
+            await page.mouse.move(r[0], r[1], { steps: 3 });
+            await page.waitForTimeout(700);
+            await page.mouse.click(r[0], r[1]);
+            if (i < 2) await attendre(new RegExp(`maquette \\(point ${i + 2}\\)`));
+            else await page.waitForTimeout(3000);
+            etapes.push(`R${i + 1} ${r.join(',')} ${await consigne()}`);
+        }
+        await page.waitForTimeout(1200);
+        const poses = await page.evaluate(() => window.recu.filter(d => d && d.type === 'artlight:maquette-pose'));
+        const pose = poses.at(-1)?.pose;
+        const dt = pose ? Math.hypot(pose[3], pose[7], pose[11]) : null;
+        const rot = pose ? Math.atan2(pose[4], pose[0]) * 180 / Math.PI : null;
+        check('hôte : le calage par trois points ramène la pose sur le relevé (moins de 5 cm, 0,3°)',
+            pose && poses.at(-1).provenance === 'TROIS_POINTS' && dt < 0.05 && Math.abs(rot) < 0.3,
+            pose ? `décalage ${fr2(dt * 100)} cm, rotation ${rot.toFixed(3)}°, contrôle ${JSON.stringify(poses.at(-1).controle)}` : `${poses.length} pose(s) reçue(s) ; ${etapes.join(' / ')}`);
+        await page.screenshot({ path: join(OUT, 'maquette-08-hote-calee.png') });
+
+        await frame.click('#toolShell .tool-shell-collapse');
+        await page.waitForTimeout(500);
+        // Élément demandé par la page, puis remarque partie vers la page.
+        await page.evaluate(() => window.envoyer({ type: 'artlight:maquette-aller', maquetteId: 'm1', globalId: '20000000000000000000Fo' }));
+        await page.waitForTimeout(2500);
+        const fiche = await frame.evaluate(() => document.querySelector('#toolShell')?.innerText ?? '');
+        check('hôte : un élément demandé par la page ouvre sa fiche (mur nord)', /Mur nord/i.test(fiche), oneLine(fiche).slice(0, 120));
+        await frame.evaluate(() => [...document.querySelectorAll('#toolShell button')].find(b => /Ajouter une remarque/.test(b.innerText))?.click());
+        await page.waitForTimeout(2500);
+        const element = await page.evaluate(() => window.recu.find(d => d && d.type === 'artlight:maquette-element'));
+        check('hôte : « Ajouter une remarque » envoie l\'élément et une capture à la page',
+            element?.globalId === '20000000000000000000Fo' && /^data:image\//.test(element?.image ?? ''), JSON.stringify(element ?? null).slice(0, 140));
+        await page.screenshot({ path: join(OUT, 'maquette-09-hote-element.png') });
+        check('hôte : aucune erreur de page', errors.length === 0, errors.join(' | '));
+        await ctx.close();
+    }
+};
+
+const QUOI = (process.env.RECETTE ?? 'socle,visee,carnet,zone,coupe,lotf,maquette').split(',');
 const veut = (...noms) => noms.some(n => QUOI.includes(n));
 const browser = await chromium.launch({ args: ARGS });
 try {
@@ -1311,6 +1531,7 @@ try {
     if (veut('zone', 'boite')) await boite(browser);
     if (veut('coupe')) await coupe(browser);
     if (veut('lotf')) await lotF(browser);
+    if (veut('maquette')) await maquette(browser);
 } finally {
     await browser.close();
 }

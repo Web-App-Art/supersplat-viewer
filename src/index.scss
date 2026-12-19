@@ -4849,3 +4849,72 @@ $phone-bar: 64px;
         border-radius: 50%;
     }
 }
+
+/* ARTLIGHT (maquette sur le relevé, TKT-468) : rideau et légende de l'outil
+   « Maquette ». À gauche du rideau, le relevé seul ; à droite, la maquette. */
+
+#maquetteRideau {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    width: 2px;
+    margin-left: -1px;
+    background: rgba(250, 250, 250, 0.85);
+    box-shadow: 0 0 0 1px rgba(9, 9, 11, 0.5);
+    pointer-events: none;
+    z-index: 5;
+
+    .maquette-rideau-poignee {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        width: 32px;
+        height: 32px;
+        margin: -16px 0 0 -16px;
+        border: 2px solid #fafafa;
+        border-radius: 50%;
+        background: #09090b;
+        cursor: ew-resize;
+        pointer-events: auto;
+        touch-action: none;
+
+        &::before {
+            content: '‹ ›';
+            color: #fafafa;
+            font-size: 14px;
+            line-height: 28px;
+        }
+
+        &:focus-visible {
+            outline: 2px solid #84cc16;
+        }
+    }
+}
+
+.maquette-legende {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 14px;
+    margin: 6px 0 2px;
+    font-size: 12px;
+    color: $tool-text-strong;
+}
+
+.maquette-legende-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.maquette-pastille {
+    width: 10px;
+    height: 10px;
+    border-radius: 3px;
+}
+
+.maquette-fiche-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 8px;
+}

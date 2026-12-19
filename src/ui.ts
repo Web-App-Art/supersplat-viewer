@@ -286,7 +286,7 @@ const initUI = (global: Global) => {
         'areaMeasure',
         'flatnessMeasure',
         'volumeMeasure',
-        'pointXYZ',
+        'pointXYZ', 'maquette',
         'releves', 'relevesCount',
         'section',
         'contentMode',
@@ -1093,7 +1093,8 @@ const initUI = (global: Global) => {
         flatnessMeasureMode: dom.flatnessMeasure,
         sectionMode: dom.section,
         volumeMeasureMode: dom.volumeMeasure,
-        pointMode: dom.pointXYZ
+        pointMode: dom.pointXYZ,
+        maquetteMode: dom.maquette
     };
 
     const updateToolOpen = () => {
@@ -1106,7 +1107,7 @@ const initUI = (global: Global) => {
     // Ce n'est pas une protection (l'adresse se modifie), un choix
     // d'ergonomie : les autres outils quittent la barre et ne s'ouvrent pas.
     const essentiels = config.tools === 'essential';
-    const permis = (mode: ToolMode) => !essentiels || mode === 'measureMode';
+    const permis = (mode: ToolMode) => !essentiels || mode === 'measureMode' || mode === 'maquetteMode';
     document.body.classList.toggle('outils-essentiels', essentiels);
 
     for (const mode of TOOL_MODES) {

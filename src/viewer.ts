@@ -42,6 +42,7 @@ import { Equipements } from './equipements'; // ARTLIGHT
 import { FlatnessTool } from './flatness-tool'; // ARTLIGHT
 import { InputController } from './input-controller';
 import { InteriorSwitch, coarsestCount } from './interior'; // ARTLIGHT (TKT-272)
+import { OutilMaquette } from './maquette/outil'; // ARTLIGHT (TKT-468)
 import { MeasureTool } from './measure-tool'; // ARTLIGHT
 import { MeshDebugOverlay } from './mesh-debug-overlay';
 import { MiniMap } from './minimap'; // ARTLIGHT (TKT-268)
@@ -240,6 +241,8 @@ class Viewer {
     pointTool: PointTool;
 
     sectionTool: SectionTool;
+
+    outilMaquette: OutilMaquette;
 
     zeroUI: ZeroUI;
 
@@ -784,6 +787,16 @@ class Viewer {
                     this.sectionTool.activate();
                 } else {
                     this.sectionTool.deactivate();
+                }
+            });
+
+            // Maquette BIM posée sur le relevé (TKT-468)
+            this.outilMaquette = new OutilMaquette(global);
+            events.on('maquetteMode:changed', (value: boolean) => {
+                if (value) {
+                    this.outilMaquette.activate();
+                } else {
+                    this.outilMaquette.deactivate();
                 }
             });
 

@@ -2,6 +2,8 @@ import { Mat4, Vec3 } from 'playcanvas';
 
 import { formatCoordsInline } from './coordinates';
 import { getLocale } from './localization';
+import { coupeMaquette } from './maquette/accroche';
+import { sectionDansProfil } from './maquette/coupe';
 import { sectionDxf } from './section-drawing';
 import type { DrawingArc, DrawingDimension, DrawingKind, DrawingRule, SectionDrawing } from './section-drawing';
 import { SectionFolder, captureView } from './section-folder';
@@ -757,6 +759,11 @@ class SectionTool {
         if (this.state === 'done') this.showPanel();
     };
 
+    // La maquette BIM affichée a changé (TKT-468) : le profil retrace sa section.
+    private maquetteHandler = () => {
+        if (this.state === 'done') this.showPanel();
+    };
+
     constructor(global: Global) {
         this.global = global;
         this.highlight = new SplatSectionHighlight(global);
@@ -807,6 +814,7 @@ class SectionTool {
 
         this.pointerHandler.activate();
         this.global.events.on('coords:changed', this.coordsHandler);
+        this.global.events.on('maquette:dessin', this.maquetteHandler);
 
         // Retour arrière retire A pendant la pose de B.
         this.keyHandler = (event: KeyboardEvent) => {
@@ -860,6 +868,7 @@ class SectionTool {
         this.pointerHandler.deactivate();
         this.ctx.hint.clear(OWNER);
         this.global.events.off('coords:changed', this.coordsHandler);
+        this.global.events.off('maquette:dessin', this.maquetteHandler);
         this.pdfDialog?.close();
         this.cancelRecompute();
         this.removePanel();
@@ -2760,8 +2769,18 @@ class SectionTool {
             tOffset: vertical ? coords.toDisplay(frame.origin)[2] : 0,
             sTitle: tr(frame.mode === 'points' ? 'axis.distance-from-a' : 'axis.distance'),
             tTitle,
-            fit: section.fit
+            fit: section.fit,
+            maquette: this.maquetteSection(section)
         };
+    }
+
+    // Section de la maquette BIM affichée par le plan de la coupe (TKT-468),
+    // dans le repère du profil, coupée à la partie coupée du relevé.
+    private maquetteSection(section: Section): number[] {
+        const f = section.frame;
+        const v = (p: Vec3): [number, number, number] => [p.x, p.y, p.z];
+        const segments = coupeMaquette(v(f.origin), v(f.normal));
+        return segments.length ? sectionDansProfil(segments, v(f.origin), v(f.x), v(f.y), section.fit) : [];
     }
 
     private createHeader(): HTMLDivElement {
@@ -3519,6 +3538,12 @@ class SectionTool {
         };
         const lines = fit.lines.map(toDrawing);
         const details = fit.details.map(toDrawing);
+        // Section de la maquette BIM affichée : un trait par segment.
+        const mq = this.maquetteSection(section);
+        const maquette: number[][] = [];
+        for (let i = 0; i < mq.length; i += 4) {
+            maquette.push([...at({ s: mq[i], t: mq[i + 1] }), ...at({ s: mq[i + 2], t: mq[i + 3] })]);
+        }
         // Courbes : le passage au repère du dessin ne déforme pas (rotation,
         // translation, parfois symétrie) ; l'arc y garde son rayon, et va du
         // début à la fin, ou de la fin au début si la symétrie l'a retourné.
@@ -3634,6 +3659,7 @@ class SectionTool {
             lines,
             arcs,
             details,
+            maquette: maquette.map(points => ({ points, closed: false })),
             z: kind === 'plan' && !turned ? this.drawingPoint(frame, kind, 0, 0)[2] : 0,
             ends,
             dims,
@@ -3655,6 +3681,7 @@ class SectionTool {
                 dims: tr('dxf.layer.dims'),
                 measure: tr('dxf.layer.measure'),
                 rule: tr('dxf.layer.rule'),
+                maquette: tr('dxf.layer.maquette'),
                 grid: tr('dxf.layer.grid'),
                 title: tr('dxf.layer.title')
             },

@@ -224,7 +224,7 @@ class Equipements {
         app.on('update', () => this.watchCamera());
 
         // L'outil de mesure ou de coupe ouvre son panneau au même endroit.
-        for (const mode of ['measureMode', 'areaMeasureMode', 'flatnessMeasureMode', 'volumeMeasureMode', 'pointMode', 'sectionMode']) {
+        for (const mode of ['measureMode', 'areaMeasureMode', 'flatnessMeasureMode', 'volumeMeasureMode', 'pointMode', 'sectionMode', 'maquetteMode']) {
             events.on(`${mode}:changed`, (on: boolean) => {
                 if (on) this.closePanel();
             });

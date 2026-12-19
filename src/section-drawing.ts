@@ -19,6 +19,8 @@ import { subsample } from './tool-utils';
 // - cotes : A et B, cotes de A à B, cotes de niveau, pente (1, rouge) ;
 // - mesure faite sur le profil (30, orange) ;
 // - règle : la plus défavorable, ses appuis, sa flèche cotée (5, bleu) ;
+// - section de la maquette BIM affichée, s'il y en a une (6, magenta,
+//   0,25 mm ; TKT-468) ;
 // - cadre gradué (8, gris) ;
 // - cartouche : titre, date, repère, réglages de la coupe (7).
 // Dans le DXF, la hauteur des textes suit la taille du dessin (1/60 de sa
@@ -35,6 +37,7 @@ export interface DrawingLayers {
     dims: string;
     measure: string;
     rule: string;
+    maquette: string;
     grid: string;
     title: string;
 }
@@ -83,6 +86,7 @@ export interface SectionDrawing {
     lines: { points: number[]; closed: boolean }[];
     arcs: DrawingArc[];         // courbes, sur le calque des traits (TKT-264)
     details: { points: number[]; closed: boolean }[];   // calque des détails
+    maquette: { points: number[]; closed: boolean }[];  // section de la maquette BIM (TKT-468)
     z: number;                  // altitude des traits, cotes et textes
     ends?: { a: Vec2; b: Vec2; levels?: [string, string] };
     dims: DrawingDimension[];
@@ -279,6 +283,7 @@ export const drawSection = (d: SectionDrawing, w: DrawingTarget, opts: LayoutOpt
     };
     polylines(L.details, d.details);
     polylines(L.lines, d.lines);
+    polylines(L.maquette, d.maquette);
     // Courbes : vrais arcs ; dans un profil exagéré, l'arc devient une
     // ellipse, écrite en polyligne.
     for (const a of d.arcs) {
@@ -412,6 +417,7 @@ export const sectionDxf = (d: SectionDrawing): Blob => {
         { name: L.dims, color: 1 },
         { name: L.measure, color: 30 },
         ...(d.rule ? [{ name: L.rule, color: 5, lineweight: 35 }] : []),
+        ...(d.maquette.length ? [{ name: L.maquette, color: 6, lineweight: 25 }] : []),
         { name: L.grid, color: 8 },
         { name: L.title, color: 7 }
     ], { textHeight: h, decimals: 3, decimal: d.decimal });
