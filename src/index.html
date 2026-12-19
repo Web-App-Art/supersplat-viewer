@@ -61,6 +61,8 @@
                 noanim: url.searchParams.has('noanim'),
                 // ARTLIGHT (TKT-228): `view` = pose conservée par la bascule splats / nuage.
                 nointro: url.searchParams.has('nointro') || url.searchParams.has('view'),
+                // ARTLIGHT (outils v2, lot F) : `outils=essentiels` (Mesure seule) ou `outils=tous`.
+                tools: url.searchParams.get('outils') === 'essentiels' ? 'essential' : 'all',
                 // ARTLIGHT (TKT-241): niveau de vitesse par défaut (1 à 5), sinon celui de la scène du projet.
                 speed: url.searchParams.get('speed') ?? undefined,
                 nofx: url.searchParams.has('nofx'),
@@ -130,6 +132,9 @@
                 }
                 sseConfig.speed ??= scene.speed;
                 sseConfig.collisionLock = scene.collisionLock === true;
+                if (!url.searchParams.has('outils') && scene.tools === 'essential') {
+                    sseConfig.tools = 'essential';
+                }
                 sseConfig.quality = scene.quality;
                 sseConfig.skyboxUrl = rel(scene.skybox) || skyboxUrl;
 

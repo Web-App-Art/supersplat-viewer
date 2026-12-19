@@ -13,6 +13,7 @@
 // Les outils y écrivent leur relevé terminé (upsert) ; overlay.ts, la
 // mini-carte et le panneau « Relevés » le lisent. Voir docs/outils-v2.md, §4.
 
+import { fusionnerCarnets } from './releves-fusion';
 import {
     cleDe, compteursAuMoins, copieReleve, ecrireCarnet, lireCarnetTexte, nouvelId, refSuivante
 } from './releves-model';
@@ -282,6 +283,26 @@ class RelevesStore {
     // Fichier de relevés des vôtres (exports, lien).
     toFile(releves: Releve[] = this.vous, vue?: Vue): CarnetFichier {
         return ecrireCarnet(releves, this.compteurs, { cree: new Date().toISOString(), vue });
+    }
+
+    // ── Compte du client (lot F) ──
+
+    // Réunit le carnet du compte à celui de l'appareil (relevés « compte »).
+    mergeAccount(carnet: CarnetFichier) {
+        const fusion = fusionnerCarnets(
+            { releves: this.vous, compteurs: this.compteurs, supprimes: this.supprimes },
+            { releves: carnet.releves, compteurs: carnet.compteurs, supprimes: carnet.supprimes ?? [] }
+        );
+        this.vous = fusion.releves.map(r => ({ ...r, origine: 'compte' as const }));
+        this.compteurs = fusion.compteurs;
+        this.supprimes = fusion.supprimes;
+        if (this.selectedId && !this.get(this.selectedId)) this.selectedId = null;
+        this.changed({ kind: 'load' });
+    }
+
+    // Ce qui part au compte : les vôtres, compteurs et effacements récents.
+    accountFile(): CarnetFichier {
+        return ecrireCarnet(this.vous, this.compteurs, { supprimes: this.supprimes });
     }
 
     // ── Stockage sur l'appareil ──

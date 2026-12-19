@@ -1016,5 +1016,7 @@
     "artlight.section.readout.help-measuring": "Clic : premier point, puis second point · « Mesurer » à nouveau pour arrêter",
     "artlight.section.readout.help-touch": "− et + : zoom · glisser : déplacer · « Mesurer » pour mesurer entre deux points",
     "artlight.section.readout.help-measuring-touch": "Touchez le premier point, puis le second · « Mesurer » à nouveau pour arrêter",
-    "artlight.section.readout.measure-next-touch": "Touchez le second point de la mesure."
+    "artlight.section.readout.measure-next-touch": "Touchez le second point de la mesure.",
+    "artlight.releves.account.linked": "Vos relevés sont gardés dans votre espace client.",
+    "artlight.releves.account.too-large": "Carnet trop lourd pour votre espace client : il reste gardé sur cet appareil."
 }
