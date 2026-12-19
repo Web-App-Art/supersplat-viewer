@@ -743,7 +743,7 @@ Dépôt `artlight`. Un ticket à part, après les lots du visualisateur. Le visu
   plus récent.
 - Recette : `RECETTE=lotf` (8 vérifications) : la page hôte et l'API du compte sont
   simulées par Playwright, aucune app du monorepo n'est lancée. Recette complète (défaut
-  `socle,visee,carnet,zone,coupe,lotf`) : 113 sur 113 le 19/12/2026.
+  `socle,visee,carnet,zone,coupe,lotf`) : 116 sur 116 le 19/12/2026 (après les correctifs de la barre et de la Coupe rouverte).
 
 Recette du lot B : `RECETTE=visee node scripts/recette-outils.mjs <dossier>`
 (14 vérifications), ou une partie à la fois (`dehors`, `aplomb`, `sejour`, `telephone`,

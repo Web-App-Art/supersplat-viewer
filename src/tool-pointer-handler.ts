@@ -64,9 +64,12 @@ const uiPopupOpen = () => !!document.querySelector(
 
 // Interface posée sur la scène : un clic dessus n'est pas un clic dans la
 // scène. La barre est visée par ses groupes de boutons et ses menus, pas en
-// entier : son espace vide laisse encore poser un point.
+// entier : son espace vide laisse encore poser un point. La barre des outils
+// (#toolDock, lot A) en fait partie : sans elle, recliquer un outil ou
+// appuyer sur Aide posait aussi un point, ou déplaçait la coupe, sous le
+// bouton (retour de Maxime du 19/12/2026).
 const UI_SELECTOR = [
-    '#controlsWrap .buttonGroup', '#controlsWrap .subBar', '#timelineContainer',
+    '#controlsWrap .buttonGroup', '#controlsWrap .subBar', '#toolDock', '#timelineContainer',
     '#minimap', '#equipementsPanel', '.tool-panel', '.tool-hint', '#toolShell', '#toolToast',
     '#phoneTop', '#sectionPanel', '#sectionFolder',
     '#volumePanel', '#measurePanel', '#pointPanel', '#settingsPanel', '#infoPanelContent'
