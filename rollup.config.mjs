@@ -69,6 +69,15 @@ const buildPublic = {
     },
     plugins: [
         resolve(debugEngine ? { exportConditions: ['development'] } : {}),
+        // ARTLIGHT : amont #361. Colle du décodeur ZSTD intégrée en texte,
+        // wasm posé à côté du bundle (lu seulement pour un .spz de version 4).
+        string({ include: ['lib/zstd/*.js'] }),
+        {
+            name: 'zstd-decoder-wasm',
+            generateBundle() {
+                this.emitFile({ type: 'asset', fileName: 'zstd-decoder.wasm', source: readFileSync('lib/zstd/zstd-decoder.wasm') });
+            }
+        },
         typescript(),
         json(),
         htmlPlugin(),

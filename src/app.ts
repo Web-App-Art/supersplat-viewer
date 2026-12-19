@@ -16,6 +16,7 @@ import {
     type Mouse,
     type TouchDevice
 } from 'playcanvas';
+import { SpzParser } from 'playcanvas/scripts/esm/parsers/spz-parser.mjs';
 
 interface AppConstructorOptions {
     graphicsDevice: GraphicsDevice;
@@ -54,6 +55,11 @@ class App extends AppBase {
         appOptions.xr = XrManager;
 
         this.init(appOptions);
+
+        // ARTLIGHT : amont #361. Fichiers .spz, et morceaux spz des scènes
+        // .lcc2 de XGRIDS. La version 3 est compressée en gzip ; la version 4
+        // demande le décodeur ZSTD (src/zstd-decoder.ts).
+        this.loader.getHandler('gsplat').addParser(new SpzParser(this));
     }
 }
 
