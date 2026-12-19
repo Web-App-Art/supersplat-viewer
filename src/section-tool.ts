@@ -25,6 +25,8 @@ import {
     fitPlaneLS, verticalAxis, ACCENT_COLOR, accentRgba, RULE_LENGTHS, RULE_MIN_SAMPLES, WAVE_WIDTHS
 } from './tool-utils';
 import type { FinestResult, LodUsage, OrientedBox, SplatCenters } from './tool-utils';
+import { getToolContext } from './tools/context';
+import type { ToolContext } from './tools/context';
 import type { Global } from './types';
 
 // ARTLIGHT (TKT-238) : outil « Coupe ».
@@ -187,6 +189,24 @@ const RULE_SIDE_STORAGE_KEY = 'artlight.section.rule-side';
 const RULE_TILE_STORAGE_KEY = 'artlight.section.rule-tile';
 
 const tr = translator('artlight.section');
+
+const OWNER = 'sectionMode';
+
+type V3 = [number, number, number];
+
+// Ce que l'historique commun garde d'une coupe : son type, son état, ses
+// poignées et la pose du plan ; le profil est recalculé à la restauration.
+type SectionSnapshot = {
+    mode: SectionMode;
+    state: SectionState;
+    handles: V3[];
+    placement: { anchor: V3, along: V3, normal: V3, offset: number, floor: boolean } | null;
+    grip: V3;
+    handleLength: number;
+};
+
+const toArr = (v: Vec3): V3 => [v.x, v.y, v.z];
+const toVec = (a: V3) => new Vec3(a[0], a[1], a[2]);
 
 // Coupe posée d'un clic. Le plan passe par anchor + normal × offset ; le
 // profil a son origine à l'aplomb du point cliqué, et ne bouge donc pas
@@ -660,7 +680,7 @@ class SectionTool {
 
     private drawCanvas: HTMLCanvasElement | null = null;
 
-    private hint: HTMLDivElement | null = null;
+    private active = false;
 
     private panel: HTMLDivElement | null = null;
 
@@ -690,10 +710,16 @@ class SectionTool {
         this.global = global;
         this.highlight = new SplatSectionHighlight(global);
         this.pointerHandler = new ToolPointerHandler(global, {
+            owner: OWNER,
             onCanvasClick: pos => this.handleClick(pos),
             getDraggablePoints: () => (this.state === 'done' ? this.handles : []),
-            onClear: () => this.clearAll(),
-            isEmpty: () => this.state === 'idle'
+            // Entre deux points, A posé : clic droit et Échap le retirent.
+            isTracing: () => this.state === 'placing',
+            removeLastPoint: () => this.clearAll(),
+            abandonTracing: () => this.clearAll(),
+            snapshot: () => this.historySnapshot(),
+            restore: s => this.restoreHistory(s as SectionSnapshot),
+            clickLabel: () => this.ctx.say(this.mode === 'points' && this.state === 'idle' ? 'history.point-added' : 'history.section-placed')
         });
         this.folder = new SectionFolder<KeptSection>({
             autoName: item => this.autoName(item),
@@ -719,10 +745,7 @@ class SectionTool {
         this.drawCanvas.style.cssText = 'position:fixed;top:0;left:0;pointer-events:none;';
         this.overlay.appendChild(this.drawCanvas);
 
-        this.hint = document.createElement('div');
-        this.hint.id = 'sectionHint';
-        this.hint.className = 'tool-hint';
-        this.overlay.appendChild(this.hint);
+        this.active = true;
         this.updateHint();
         this.folder.mount(this.overlay);
 
@@ -735,10 +758,18 @@ class SectionTool {
             if (target?.closest?.('input, textarea, select, [contenteditable]')) return;
             if (this.state === 'placing' && (event.key === 'Backspace' || event.key === 'Delete')) {
                 event.preventDefault();
-                this.clearAll();
+                this.pointerHandler.track(this.ctx.say('history.point-removed'), () => this.clearAll());
             }
         };
         document.addEventListener('keydown', this.keyHandler);
+
+        // La coupe de la fois précédente revient, recalculée.
+        if (this.state === 'done') {
+            this.up = verticalAxis(this.global);
+            this.analyze();
+            this.showPanel();
+            this.updateHighlight();
+        }
 
         this.updateHandler = () => {
             this.syncFromHandles();
@@ -759,7 +790,9 @@ class SectionTool {
             this.keyHandler = null;
         }
 
+        this.active = false;
         this.pointerHandler.deactivate();
+        this.ctx.hint.clear(OWNER);
         this.global.events.off('coords:changed', this.coordsHandler);
         this.pdfDialog?.close();
         this.cancelRecompute();
@@ -776,12 +809,51 @@ class SectionTool {
         this.folderLayout = '';
 
         this.drawCanvas = null;
-        this.hint = null;
+        // La coupe posée reste (elle revient à la réouverture) ; son profil
+        // sera recalculé.
         this.resetAnalysis();
-        this.placement = null;
-        this.handles = [];
-        this.lastHandles = [];
-        this.state = 'idle';
+    }
+
+    private get ctx(): ToolContext {
+        return getToolContext();
+    }
+
+    // ── Historique ──
+
+    private historySnapshot(): SectionSnapshot {
+        const p = this.placement;
+        return {
+            mode: this.mode,
+            state: this.state,
+            handles: this.handles.map(toArr),
+            placement: p ? { anchor: toArr(p.anchor), along: toArr(p.along), normal: toArr(p.normal), offset: p.offset, floor: p.floor } : null,
+            grip: toArr(this.grip),
+            handleLength: this.handleLength
+        };
+    }
+
+    private restoreHistory(s: SectionSnapshot) {
+        this.cancelRecompute();
+        this.mode = s.mode;
+        this.state = s.state;
+        this.handles = s.handles.map(toVec);
+        const p = s.placement;
+        this.placement = p ? { anchor: toVec(p.anchor), along: toVec(p.along), normal: toVec(p.normal), offset: p.offset, floor: p.floor } : null;
+        this.grip = toVec(s.grip);
+        this.handleLength = s.handleLength;
+        this.storeHandles();
+        this.resetAnalysis();
+        this.pointerHandler.reset();
+        if (this.state === 'done') {
+            this.up = verticalAxis(this.global);
+            this.analyze();
+            this.showPanel();
+        } else {
+            this.removePanel();
+        }
+        this.updateHighlight();
+        this.updateHint();
+        this.global.app.renderNextFrame = true;
     }
 
     destroy() {
@@ -1115,26 +1187,34 @@ class SectionTool {
     // ── Aide contextuelle en haut de l'écran ──
 
     private updateHint() {
-        if (!this.hint) return;
-        this.hint.textContent = '';
+        if (!this.active) return;
+        const ctx = this.ctx;
+        const text = ctx.say(`section.hint.${this.mode}-${this.state}`);
         if (this.state === 'idle') {
             const modes = createSegmented(SECTION_MODES.map(m => ({ value: m, label: tr(`mode.${m}`), title: tr(`mode.${m}-title`) })), this.mode, (mode) => {
                 this.setMode(mode);
                 this.updateHint();
             });
             modes.classList.add('section-hint-modes');
-            this.hint.appendChild(modes);
+            ctx.hint.set(OWNER, { text, lead: [modes] });
+        } else if (this.state === 'placing') {
+            ctx.hint.set(OWNER, {
+                step: 2,
+                of: 2,
+                text,
+                keys: [
+                    { key: ctx.say('keys.right-click'), label: ctx.say('keys.remove-point') },
+                    { key: ctx.say('keys.esc'), label: ctx.say('keys.abandon') }
+                ]
+            });
+        } else {
+            ctx.hint.set(OWNER, { text, keys: [{ key: 'Ctrl Z', label: ctx.say('keys.undo') }] });
         }
-        const label = document.createElement('span');
-        label.textContent = tr(`hint.${this.mode}-${this.state}`);
-        this.hint.appendChild(label);
-        if (this.state === 'placing') {
-            const button = document.createElement('button');
-            button.textContent = tr('hint.clear');
-            button.className = 'tool-btn';
-            button.addEventListener('click', () => this.clearAll());
-            this.hint.appendChild(button);
-        }
+    }
+
+    // L'aide commune, en haut de l'écran (place du dossier et des noms).
+    private get hint(): HTMLElement | null {
+        return document.getElementById('toolHint');
     }
 
     // ── Calcul de la coupe ──

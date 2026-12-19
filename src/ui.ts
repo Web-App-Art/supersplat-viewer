@@ -9,6 +9,11 @@ import { AUTO_STANDARD_STEP, effectiveQuality } from './quality'; // ARTLIGHT (T
 import type { Annotation } from './settings';
 import { translator } from './tool-panel';
 import { isToolActive } from './tool-utils';
+import { initToolContext, TOOL_MODES } from './tools/context';
+import type { ToolMode } from './tools/context';
+import { getLengthUnit, onLengthUnitChange, setLengthUnit } from './tools/unit-setting';
+import { LENGTH_UNITS } from './tools/units';
+import type { LengthUnit } from './tools/units';
 import { Tooltip } from './tooltip';
 import { Global } from './types';
 
@@ -26,7 +31,9 @@ const initJoystick = (
     const maxStickTravel = stickCenterY; // can travel 30px up or down from center
 
     // Fixed joystick position (bottom-left corner with safe area)
-    const joystickFixedX = 70;
+    // ARTLIGHT (outils v2, lot E) : téléphone en paysage, les outils forment
+    // un rail à gauche ; le joystick se pose à sa droite, sans le couvrir.
+    const joystickFixedX = () => (window.innerHeight < 500 && window.innerWidth >= 720 ? 124 : 70);
     const joystickFixedY = () => window.innerHeight - 140;
 
     // Joystick touch state
@@ -47,7 +54,7 @@ const initJoystick = (
         if ((state.cameraMode === 'fly' || state.cameraMode === 'walk') && state.inputMode === 'touch') {
             dom.joystickBase.classList.remove('hidden');
             dom.joystickBase.classList.toggle('mode-2d', joystickMode === '2d');
-            dom.joystickBase.style.left = `${joystickFixedX}px`;
+            dom.joystickBase.style.left = `${joystickFixedX()}px`;
             dom.joystickBase.style.top = `${joystickFixedY()}px`;
             // Center the stick
             dom.joystick.style.top = `${stickCenterY}px`;
@@ -80,7 +87,7 @@ const initJoystick = (
 
         // Handle X axis in 2D mode
         if (joystickMode === '2d') {
-            const baseX = joystickFixedX;
+            const baseX = joystickFixedX();
             const offsetX = clientX - baseX;
             const clampedOffsetX = Math.max(-maxStickTravel, Math.min(maxStickTravel, offsetX));
             joystickValueX = clampedOffsetX / maxStickTravel;
@@ -239,8 +246,11 @@ const initPoster = (events: EventHandler) => {
 const initUI = (global: Global) => {
     const { config, events, state } = global;
 
+    // ARTLIGHT (outils v2) : historique, consigne et panneau communs, créés
+    // avant les outils (viewer.ts les crée au chargement de la scène).
+    const tools = initToolContext(global);
+
     // Acquire Elements
-    const docRoot = document.documentElement;
     const dom = [
         'ui',
         'controlsWrap',
@@ -264,7 +274,7 @@ const initUI = (global: Global) => {
         'joystickBase', 'joystick',
         'desktopShowCollisionHelp',
         // ARTLIGHT
-        'navMenu', 'navBar', 'toolsMenu', 'toolsMenuIcon', 'toolsBar',
+        'navMenu', 'navBar', 'sideGroups', 'toolDock', 'toolUndo', 'phoneTop', 'phoneUndo', 'phoneMenu', 'phoneHelp', 'unitsChoices',
         'qualityMenu', 'qualityBadge', 'qualityBar', 'qualityStatus', 'qualityChoices', 'qualityHelp', 'qualityHint',
         'collisionRow', 'collisionCheck',
         'pointEdgesRow', 'pointEdgesCheck',
@@ -724,25 +734,40 @@ const initUI = (global: Global) => {
         updateInfoTab('touch');
     });
 
+    // ARTLIGHT (outils v2, lot E) : sur un téléphone en portrait, Navigation,
+    // Qualité, Réglages, Aide et les boutons propres à la scène passent dans
+    // le menu du bouton en haut à droite.
+    const setPhoneMenu = (open: boolean) => {
+        dom.controlsWrap.classList.toggle('phone-menu-open', open);
+        dom.phoneMenu.classList.toggle('active', open);
+        dom.phoneMenu.setAttribute('aria-expanded', String(open));
+    };
+    dom.phoneMenu.addEventListener('click', () => {
+        setPhoneMenu(!dom.controlsWrap.classList.contains('phone-menu-open'));
+    });
+
     const toggleHelp = () => {
         updateInfoTab(state.inputMode);
         dom.infoPanel.classList.toggle('hidden');
     };
 
     dom.info.addEventListener('click', toggleHelp);
+    dom.phoneHelp.addEventListener('click', () => {
+        setPhoneMenu(false);
+        toggleHelp();
+    });
 
     dom.infoPanel.addEventListener('pointerdown', () => {
         dom.infoPanel.classList.add('hidden');
     });
 
-    // ARTLIGHT (TKT-242) : la barre principale ne garde que deux menus,
-    // Navigation et Outils, qui ouvrent chacun leur barre au-dessus. Un seul
+    // ARTLIGHT (TKT-242, outils v2) : Navigation et Qualité ouvrent chacun
+    // leur barre au-dessus ; les outils, eux, sont toujours dans la barre. Un seul
     // menu, ou le panneau Paramètres, ouvert à la fois ; un clic ailleurs ou
     // Échap le referme.
     type Menu = { button: HTMLElement, bar: HTMLElement };
     const menus: Menu[] = [
         { button: dom.navMenu, bar: dom.navBar },
-        { button: dom.toolsMenu, bar: dom.toolsBar },
         { button: dom.qualityMenu, bar: dom.qualityBar } // ARTLIGHT (TKT-270)
     ];
     let openMenu: Menu | null = null;
@@ -815,6 +840,7 @@ const initUI = (global: Global) => {
         } else if (event === 'interrupt') {
             dom.settingsPanel.classList.add('hidden');
             closeMenus();
+            setPhoneMenu(false);
         }
     });
 
@@ -842,6 +868,7 @@ const initUI = (global: Global) => {
         dom.infoPanel.classList.add('hidden');
         dom.settingsPanel.classList.add('hidden');
         closeMenus();
+        setPhoneMenu(false);
         dom.walkHint.classList.add('hidden');
         state.controlsHidden = true;
     };
@@ -1056,35 +1083,34 @@ const initUI = (global: Global) => {
 
     // ARTLIGHT: outils de mesure, un seul ouvert à la fois. L'outil quitté se
     // referme avant que le nouveau s'ouvre : chacun rend le curseur qu'il a
-    // trouvé en s'ouvrant.
-    type ToolMode = 'measureMode' | 'areaMeasureMode' | 'flatnessMeasureMode' | 'volumeMeasureMode' |
-        'pointMode' | 'sectionMode';
-    const toolButtons: [ToolMode, HTMLElement][] = [
-        ['measureMode', dom.measure],
-        ['areaMeasureMode', dom.areaMeasure],
-        ['flatnessMeasureMode', dom.flatnessMeasure],
-        ['volumeMeasureMode', dom.volumeMeasure],
-        ['pointMode', dom.pointXYZ],
-        ['sectionMode', dom.section]
-    ];
-    // ARTLIGHT (TKT-242) : le bouton Outils prend l'icône de l'outil ouvert.
-    const toolsMenuIcon = dom.toolsMenuIcon.innerHTML;
-    const updateToolsMenu = () => {
-        const open = toolButtons.find(([mode]) => state[mode]);
-        dom.toolsMenu.classList.toggle('active', !!open);
-        if (open) {
-            dom.toolsMenuIcon.replaceChildren(open[1].querySelector('svg').cloneNode(true));
-        } else {
-            dom.toolsMenuIcon.innerHTML = toolsMenuIcon;
-        }
+    // trouvé en s'ouvrant. Outils v2 (lot A) : les six sont toujours dans la
+    // barre, l'outil ouvert en vert.
+    const toolButtons: Record<ToolMode, HTMLElement> = {
+        measureMode: dom.measure,
+        areaMeasureMode: dom.areaMeasure,
+        flatnessMeasureMode: dom.flatnessMeasure,
+        sectionMode: dom.section,
+        volumeMeasureMode: dom.volumeMeasure,
+        pointMode: dom.pointXYZ
     };
 
-    for (const [mode, button] of toolButtons) {
+    const updateToolOpen = () => {
+        // sous 720 px, la mini-carte se réduit à son bouton et le joystick
+        // s'efface tant qu'un outil est ouvert (index.scss)
+        document.body.classList.toggle('tool-open', isToolActive(state));
+    };
+
+    for (const mode of TOOL_MODES) {
+        const button = toolButtons[mode];
+        const label = button.querySelector('.dockLabel')?.textContent ?? '';
+        button.setAttribute('aria-label', label);
+        button.setAttribute('aria-pressed', 'false');
         button.addEventListener('click', () => {
             closeMenus();
+            setPhoneMenu(false);
             const open = !state[mode];
             if (open) {
-                for (const [other] of toolButtons) {
+                for (const other of TOOL_MODES) {
                     if (other !== mode) state[other] = false;
                 }
             }
@@ -1092,9 +1118,48 @@ const initUI = (global: Global) => {
         });
         events.on(`${mode}:changed`, (value: boolean) => {
             button.classList.toggle('active', value);
-            updateToolsMenu();
+            button.setAttribute('aria-pressed', String(value));
+            updateToolOpen();
+            if (value) showUI();
         });
     }
+
+    // Annuler : grisé quand il n'y a rien à annuler ; au téléphone, le bouton
+    // rond n'apparaît que lorsqu'il sert.
+    const updateUndo = () => {
+        const last = tools.history.peekUndo();
+        const title = last ? tools.say('history.undo-what', { what: last.label }) : tools.say('history.nothing');
+        (dom.toolUndo as HTMLButtonElement).disabled = !last;
+        dom.toolUndo.title = title;
+        dom.phoneUndo.classList.toggle('hidden', !last);
+        dom.phoneUndo.title = title;
+        dom.phoneUndo.setAttribute('aria-label', title);
+    };
+    tools.history.onChange(updateUndo);
+    dom.toolUndo.addEventListener('click', () => tools.undo());
+    dom.phoneUndo.addEventListener('click', () => tools.undo());
+    updateUndo();
+
+    // Réglages > Unité des longueurs (mètres par défaut, décision D6)
+    const renderUnits = () => {
+        const current = getLengthUnit();
+        dom.unitsChoices.textContent = '';
+        for (const unit of LENGTH_UNITS) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'tool-seg-btn';
+            button.textContent = tools.say(`units.${unit}`);
+            button.classList.toggle('active', unit === current);
+            button.setAttribute('aria-pressed', String(unit === current));
+            button.addEventListener('click', () => setLengthUnit(unit as LengthUnit));
+            dom.unitsChoices.appendChild(button);
+        }
+    };
+    onLengthUnitChange(() => {
+        renderUnits();
+        global.app.renderNextFrame = true;
+    });
+    renderUnits();
 
     // ARTLIGHT (TKT-228): bascule Splats / Nuage de points. La page est
     // rechargée avec l'autre contenu (voir content-mode.ts).
@@ -1155,13 +1220,17 @@ const initUI = (global: Global) => {
     // ARTLIGHT (TKT-242) : les boutons des barres Navigation et Outils portent
     // leur libellé, sans infobulle.
     tooltip.register(dom.navMenu, localize('tooltip.artlight-navigation'), 'top');
-    tooltip.register(dom.toolsMenu, localize('tooltip.artlight-tools'), 'top');
+    // Sous 1 100 px, les outils perdent leur libellé : l'infobulle le rend.
+    for (const mode of TOOL_MODES) {
+        const button = toolButtons[mode];
+        tooltip.register(button, button.getAttribute('aria-label') ?? '', 'top');
+    }
     tooltip.register(dom.contentMode, localize('tooltip.artlight-pointcloud'), 'top');
     tooltip.register(dom.pointXray, localize('tooltip.artlight-xray'), 'top');
     tooltip.register(dom.equipements, localize('tooltip.artlight-equipements'), 'top');
     tooltip.register(dom.qualityMenu, localize('tooltip.artlight-quality'), 'top');
     tooltip.register(dom.settings, localize('tooltip.settings'), 'top');
-    tooltip.register(dom.info, localize('tooltip.help'), 'top');
+    tooltip.register(dom.phoneHelp, localize('tooltip.help'), 'top');
     tooltip.register(dom.arMode, localize('tooltip.enter-ar'), 'top');
     tooltip.register(dom.vrMode, localize('tooltip.enter-vr'), 'top');
     // ARTLIGHT: le bouton plein écran est retiré (index.html + liste d'ids

@@ -605,7 +605,8 @@ button {
 
 #settingsPanel {
     position: fixed;
-    right: max(16px, env(safe-area-inset-right));
+    // ARTLIGHT (outils v2) : le bouton Réglages est passé à gauche de la barre
+    left: max(16px, env(safe-area-inset-left));
     bottom: calc(max(16px, env(safe-area-inset-bottom)) + 70px);
     padding: 12px;
     border-radius: 16px;
@@ -717,6 +718,20 @@ button {
 
     // ARTLIGHT (TKT-288) : le curseur de la vision X reprend la mise en page
     // de celui du champ de vision.
+    // ARTLIGHT (outils v2, lot A) : unité des longueurs des outils
+    > .unitsSetting {
+        align-self: stretch;
+        min-width: 220px;
+        padding: 4px 4px 8px 8px;
+        margin-bottom: 4px;
+        border-bottom: 1px solid rgba(white, 0.08);
+
+        > .fovHeader {
+            margin-bottom: 6px;
+            color: $clr-text-dark;
+        }
+    }
+
     > #fovSetting,
     > #pointXraySetting {
         align-self: stretch;
@@ -3768,5 +3783,833 @@ body.has-minimap #zeroBadge {
         max-height: 100%;
         border-radius: 6px;
         box-shadow: 0 12px 48px rgba(0, 0, 0, 0.6);
+    }
+}
+
+// ════════════════════════════════════════════════════════════════════════
+// ARTLIGHT (outils v2, lots A et E) : barre d'outils toujours visible,
+// consigne et panneau communs, téléphone. Voir docs/outils-v2.md, §2.
+// ════════════════════════════════════════════════════════════════════════
+
+$dock-bkg: rgba(9, 9, 11, 0.78);
+$phone-bar: 64px;
+
+#controlsWrap > #buttonsContainer {
+    align-items: flex-end;
+
+    > .sideGroups {
+        display: flex;
+        gap: 8px;
+    }
+
+    .phoneOnly {
+        display: none;
+    }
+}
+
+.toolDock {
+    display: flex;
+    align-items: stretch;
+    gap: 2px;
+    padding: 4px;
+    border-radius: 12px;
+    border: 1px solid rgba(white, 0.08);
+    background: $dock-bkg;
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    box-shadow: 0 6px 20px rgba(black, 0.3);
+
+    > .dockSeparator {
+        flex: none;
+        width: 1px;
+        margin: 6px 4px;
+        background: rgba(white, 0.14);
+    }
+}
+
+.dockTool {
+    flex: none;
+    min-width: 62px;
+    min-height: 44px;
+    padding: 5px 8px 4px;
+    margin: 0;
+    border: 0;
+    border-radius: 9px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    font: inherit;
+    font-size: 11px;
+    line-height: 1.1;
+    white-space: nowrap;
+    cursor: pointer;
+    color: $tool-text;
+    background: transparent;
+    transition: background-color 150ms ease, color 150ms ease;
+
+    > svg {
+        display: block;
+        flex: none;
+        width: 22px;
+        height: 22px;
+
+        > g.fill {
+            fill: currentColor;
+        }
+
+        > g.stroke {
+            display: none;
+        }
+    }
+
+    &:hover:not(:disabled) {
+        color: $tool-text-strong;
+        background: rgba(white, 0.1);
+    }
+
+    &.active {
+        color: #18181b;
+        background: $tool-accent;
+        font-weight: 600;
+    }
+
+    &:disabled {
+        opacity: 0.35;
+        cursor: default;
+    }
+
+    &:focus-visible {
+        outline: 2px solid $tool-accent;
+        outline-offset: 1px;
+    }
+}
+
+// Sous 1 100 px, les libellés disparaissent : l'infobulle prend le relais.
+@media (max-width: 1099px) {
+    .dockTool {
+        min-width: 44px;
+        padding: 0 6px;
+
+        > .dockLabel {
+            display: none;
+        }
+    }
+}
+
+.phoneTop {
+    display: none;
+}
+
+// ── Consigne, avis, viseur ──
+
+.tool-hint {
+    top: max(16px, env(safe-area-inset-top));
+    padding: 6px 10px;
+    line-height: 1.35;
+    text-align: center;
+    // la consigne se lit, elle ne bloque pas la scène autour d'elle
+    max-width: min(720px, calc(100vw - 2 * (16px + #{$minimap-size} + 12px)));
+
+    .tool-hint-step {
+        flex: none;
+        padding: 1px 7px;
+        border-radius: 999px;
+        font-size: 11px;
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+        color: #18181b;
+        background: $tool-accent;
+    }
+
+    .tool-hint-text {
+        color: $tool-text-strong;
+    }
+
+    .tool-hint-key {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        font-size: 12px;
+        color: $tool-text-muted;
+        white-space: nowrap;
+
+        kbd {
+            padding: 1px 5px;
+            border: 1px solid rgba(white, 0.22);
+            border-bottom-width: 2px;
+            border-radius: 4px;
+            font: inherit;
+            font-size: 11px;
+            color: $tool-text-strong;
+            background: rgba(white, 0.06);
+        }
+    }
+
+    .tool-btn {
+        padding: 4px 10px;
+    }
+}
+
+.tool-flash {
+    position: fixed;
+    top: calc(max(16px, env(safe-area-inset-top)) + 46px);
+    left: 50%;
+    transform: translateX(-50%);
+    max-width: calc(100vw - 32px);
+    box-sizing: border-box;
+    padding: 5px 12px;
+    border-radius: 8px;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 12px;
+    color: $tool-text-strong;
+    background: rgba(9, 9, 11, 0.85);
+    z-index: 1000;
+    pointer-events: none;
+}
+
+.tool-toast {
+    position: fixed;
+    left: 50%;
+    bottom: calc(max(16px, env(safe-area-inset-bottom)) + 70px);
+    transform: translateX(-50%);
+    max-width: calc(100vw - 32px);
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 8px 8px 8px 14px;
+    border-radius: 10px;
+    border: 1px solid $tool-border;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 13px;
+    color: $tool-text-strong;
+    background: $tool-panel-bkg;
+    box-shadow: 0 8px 24px rgba(black, 0.4);
+    z-index: 1001;
+
+    > button {
+        flex: none;
+        min-height: 32px;
+        padding: 0 12px;
+        border: 0;
+        border-radius: 7px;
+        font: inherit;
+        font-weight: 600;
+        color: #18181b;
+        background: $tool-accent;
+        cursor: pointer;
+
+        &:hover {
+            background: #a3e635;
+        }
+    }
+}
+
+.tool-aim {
+    position: fixed;
+    width: 34px;
+    height: 34px;
+    margin: -17px 0 0 -17px;
+    border: 2px solid $tool-accent;
+    border-radius: 50%;
+    box-shadow: 0 0 0 1px rgba(black, 0.6), inset 0 0 0 1px rgba(black, 0.6);
+    pointer-events: none;
+    z-index: 1002;
+
+    &::before,
+    &::after {
+        content: '';
+        position: absolute;
+        background: $tool-accent;
+    }
+
+    &::before {
+        left: 50%;
+        top: 6px;
+        bottom: 6px;
+        width: 2px;
+        margin-left: -1px;
+    }
+
+    &::after {
+        top: 50%;
+        left: 6px;
+        right: 6px;
+        height: 2px;
+        margin-top: -1px;
+    }
+}
+
+// ── Panneau commun ──
+
+.tool-shell {
+    position: fixed;
+    top: calc(max(16px, env(safe-area-inset-top)) + 64px);
+    right: max(16px, env(safe-area-inset-right));
+    width: 320px;
+    max-height: calc(100vh - 64px - 16px - 92px);
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    border: 1px solid $tool-border;
+    border-radius: 12px;
+    background: $tool-panel-bkg;
+    box-shadow: 0 8px 32px rgba(black, 0.4);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    color: $tool-text;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-size: 13px;
+    z-index: 1000;
+    pointer-events: auto;
+
+    &.hidden {
+        display: none;
+    }
+
+    .tool-shell-handle {
+        display: none;
+    }
+
+    .tool-shell-header {
+        flex: none;
+        display: flex;
+        align-items: flex-start;
+        gap: 6px;
+        padding: 12px 12px 10px 16px;
+    }
+
+    .tool-shell-titles {
+        flex: 1;
+        min-width: 0;
+    }
+
+    .tool-shell-title {
+        font-size: 12px;
+        font-weight: 600;
+        letter-spacing: 0.02em;
+        text-transform: uppercase;
+        color: $tool-text-muted;
+    }
+
+    .tool-shell-summary {
+        margin-top: 2px;
+        font-size: 22px;
+        font-weight: 650;
+        line-height: 1.2;
+        font-variant-numeric: tabular-nums;
+        color: $tool-text-strong;
+        overflow-wrap: anywhere;
+
+        &.empty,
+        &:empty {
+            display: none;
+        }
+    }
+
+    .tool-shell-body {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow-y: auto;
+        padding: 0 16px 12px;
+        scrollbar-width: thin;
+        scrollbar-color: rgba(white, 0.35) transparent;
+
+        &:empty {
+            display: none;
+        }
+    }
+
+    .tool-shell-footer {
+        flex: none;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        padding: 10px 16px 12px;
+        border-top: 1px solid $tool-border;
+
+        &.hidden,
+        &:empty {
+            display: none;
+        }
+
+        .tool-btn {
+            min-height: 32px;
+            padding: 0 12px;
+            font-size: 13px;
+        }
+    }
+
+    &.collapsed {
+        .tool-shell-body,
+        .tool-shell-footer {
+            display: none;
+        }
+    }
+
+    .tool-row {
+        padding: 3px 0;
+    }
+
+    .tool-note-warn {
+        color: $tool-warning;
+    }
+}
+
+.shell-section-title {
+    margin: 14px 0 6px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    color: $tool-text-faint;
+}
+
+.shell-field {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-top: 10px;
+    color: $tool-text-muted;
+
+    > .tool-seg {
+        flex: 0 1 150px;
+    }
+
+    > input[type="range"] {
+        flex: 1;
+        min-width: 0;
+    }
+
+    .shell-field-value {
+        min-width: 44px;
+        text-align: right;
+        font-variant-numeric: tabular-nums;
+        color: $tool-text-strong;
+    }
+}
+
+.shell-check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 10px;
+    cursor: pointer;
+
+    input {
+        accent-color: $tool-accent;
+    }
+}
+
+.shell-details {
+    margin-top: 12px;
+
+    > summary {
+        cursor: pointer;
+        color: $tool-text-muted;
+
+        &:hover {
+            color: $tool-text-strong;
+        }
+    }
+}
+
+.shell-detail {
+    margin-top: 6px;
+}
+
+.shell-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.shell-list-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 32px;
+    padding: 0 4px 0 8px;
+    border-radius: 7px;
+    background: rgba(white, 0.04);
+
+    &.selected {
+        outline: 1px solid $tool-accent;
+    }
+
+    .shell-list-name {
+        flex: none;
+        min-width: 28px;
+        padding: 0;
+        border: 0;
+        font: inherit;
+        font-weight: 600;
+        text-align: left;
+        color: $tool-text-strong;
+        background: none;
+    }
+
+    button.shell-list-name {
+        cursor: pointer;
+    }
+
+    .shell-list-value {
+        flex: 1;
+        min-width: 0;
+        font-variant-numeric: tabular-nums;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .tool-icon-btn {
+        flex: none;
+        width: 32px;
+        height: 32px;
+        background: none;
+
+        &:hover {
+            background: rgba(white, 0.12);
+        }
+    }
+}
+
+// ── Téléphone en portrait : barre des six outils en bas, colonne de
+// boutons ronds en haut à droite, feuille basse à trois hauteurs ──
+
+@media (max-width: 719px) {
+    #controlsWrap {
+        left: 0;
+        right: 0;
+        bottom: 0;
+
+        > #buttonsContainer {
+            flex-direction: column;
+            align-items: stretch;
+            gap: 8px;
+
+            > .spacer {
+                display: none;
+            }
+
+            .phoneOnly {
+                display: block;
+            }
+
+            // Le menu : réglages de la vue au-dessus de la barre d'outils
+            > .sideGroups {
+                display: none;
+                align-self: flex-end;
+                flex-wrap: wrap;
+                justify-content: flex-end;
+                margin: 0 max(12px, env(safe-area-inset-right)) 0 12px;
+                padding: 6px;
+                border-radius: 14px;
+                background: $dock-bkg;
+                backdrop-filter: blur(16px);
+                -webkit-backdrop-filter: blur(16px);
+
+                .controlButton {
+                    width: 44px;
+                    height: 44px;
+                }
+
+                .controlButton.menuButton {
+                    width: 54px;
+                }
+            }
+
+            .subBar {
+                left: 8px !important;
+                right: 8px;
+                width: auto !important;
+                bottom: calc(100% + 8px);
+
+                &::after {
+                    display: none;
+                }
+            }
+        }
+
+        &.phone-menu-open > #buttonsContainer > .sideGroups {
+            display: flex;
+        }
+    }
+
+    .toolDock {
+        justify-content: space-around;
+        min-height: $phone-bar;
+        padding: 6px max(6px, env(safe-area-inset-right)) max(6px, env(safe-area-inset-bottom)) max(6px, env(safe-area-inset-left));
+        border-radius: 14px 14px 0 0;
+        border-width: 1px 0 0;
+
+        > .dockSeparator,
+        > .dockAction {
+            display: none;
+        }
+    }
+
+    .dockTool {
+        flex: 1 1 0;
+        min-width: 44px;
+        max-width: 72px;
+        min-height: 48px;
+        padding: 4px 2px;
+        font-size: 10px;
+
+        > .dockLabel {
+            display: block;
+            max-width: 100%;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+    }
+
+    .phoneTop {
+        position: fixed;
+        top: max(12px, env(safe-area-inset-top));
+        right: max(12px, env(safe-area-inset-right));
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        z-index: 1001;
+    }
+
+    .phoneRound {
+        width: 44px;
+        height: 44px;
+        padding: 0;
+        border: 1px solid rgba(white, 0.1);
+        border-radius: 50%;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        color: $tool-text-strong;
+        background: $dock-bkg;
+        backdrop-filter: blur(16px);
+        -webkit-backdrop-filter: blur(16px);
+        cursor: pointer;
+
+        &.hidden {
+            display: none;
+        }
+
+        &.active {
+            color: #18181b;
+            background: $tool-accent;
+        }
+    }
+
+    #settingsPanel {
+        left: 12px;
+        right: 12px;
+        bottom: calc(#{$phone-bar} + env(safe-area-inset-bottom) + 72px);
+    }
+
+    // La consigne entre la mini-carte (réduite à son bouton) et la colonne
+    // de droite.
+    // la consigne prend la largeur laissée par les deux boutons ronds, la
+    // pastille d'étape sur la même ligne que le texte : deux lignes au plus
+    .tool-hint {
+        top: max(12px, env(safe-area-inset-top));
+        left: max(12px, env(safe-area-inset-left));
+        transform: none;
+        max-width: calc(100vw - 12px - 12px - 44px - 8px);
+        justify-content: flex-start;
+        text-align: left;
+        gap: 6px 8px;
+        padding: 6px 10px;
+        font-size: 13px;
+        line-height: 1.3;
+
+        .tool-hint-text {
+            flex: 1 1 180px;
+            min-width: 0;
+        }
+
+        // les trois types de coupe tiennent sur la largeur de la consigne
+        .section-hint-modes {
+            flex: 1 1 100%;
+            display: flex;
+
+            .tool-seg-btn {
+                flex: 1 1 0;
+                padding: 4px 6px;
+                white-space: nowrap;
+            }
+        }
+    }
+
+    .tool-flash {
+        top: calc(max(12px, env(safe-area-inset-top)) + 54px);
+    }
+
+    .tool-toast {
+        bottom: auto;
+        top: calc(max(12px, env(safe-area-inset-top)) + 54px);
+    }
+
+    // Feuille basse : repliée (titre et résultat), mi-hauteur, plein écran.
+    .tool-shell {
+        top: auto;
+        left: 0;
+        right: 0;
+        bottom: calc(#{$phone-bar} + env(safe-area-inset-bottom));
+        width: auto;
+        max-height: none;
+        border-width: 1px 0 0;
+        border-radius: 14px 14px 0 0;
+        transition: height 150ms ease;
+
+        .tool-shell-handle {
+            display: flex;
+            justify-content: center;
+            padding: 8px 0 2px;
+            touch-action: none;
+            cursor: grab;
+
+            > span {
+                width: 40px;
+                height: 5px;
+                border-radius: 3px;
+                background: rgba(white, 0.3);
+            }
+        }
+
+        .tool-shell-header {
+            padding: 4px 12px 8px 16px;
+        }
+
+        .tool-shell-summary {
+            font-size: 20px;
+        }
+
+        &[data-height="peek"] {
+            max-height: 30vh;
+
+            .tool-shell-body {
+                display: none;
+            }
+        }
+
+        &[data-height="half"] {
+            height: 40vh;
+        }
+
+        &[data-height="full"] {
+            height: calc(100vh - #{$phone-bar} - env(safe-area-inset-bottom) - max(12px, env(safe-area-inset-top)) - 56px);
+        }
+
+        // le repli d'ordinateur ne vaut pas ici : la hauteur décide
+        &.collapsed .tool-shell-body {
+            display: block;
+        }
+
+        &.collapsed[data-height="peek"] .tool-shell-body {
+            display: none;
+        }
+
+        &.collapsed .tool-shell-footer {
+            display: flex;
+        }
+    }
+
+    // Outil ouvert : mini-carte réduite à son bouton, joystick effacé.
+    body.tool-open {
+        .minimap-compact {
+            width: 44px;
+            height: 44px;
+            border-radius: 50%;
+        }
+
+        #joystickBase {
+            display: none !important;
+        }
+    }
+
+    #sectionPanel.section-dock {
+        bottom: calc(#{$phone-bar} + env(safe-area-inset-bottom));
+        left: 0;
+        right: 0;
+        border-radius: 14px 14px 0 0;
+    }
+}
+
+// ── Téléphone en paysage : rail d'icônes à gauche, panneau à droite ──
+
+@media (max-height: 499px) and (min-width: 720px) {
+    #controlsWrap {
+        left: calc(max(8px, env(safe-area-inset-left)) + 64px);
+    }
+
+    .toolDock {
+        position: fixed;
+        top: 8px;
+        left: max(8px, env(safe-area-inset-left));
+        flex-direction: column;
+        max-height: calc(100vh - 16px);
+        overflow-y: auto;
+
+        > .dockSeparator {
+            width: auto;
+            height: 1px;
+            margin: 2px 6px;
+        }
+    }
+
+    .dockTool {
+        min-width: 44px;
+        min-height: 40px;
+        padding: 0 6px;
+
+        > .dockLabel {
+            display: none;
+        }
+    }
+
+    .tool-shell {
+        top: 0;
+        right: 0;
+        bottom: 0;
+        width: 44vw;
+        max-height: none;
+        border-width: 0 0 0 1px;
+        border-radius: 12px 0 0 12px;
+    }
+
+    // la consigne se centre sur la scène laissée libre à gauche du panneau
+    body.tool-open .tool-hint {
+        left: calc(28vw + 30px);
+        max-width: calc(56vw - 100px);
+        top: 8px;
+    }
+
+    body.tool-open #joystickBase {
+        display: none !important;
+    }
+
+    // la mini-carte passe en haut à droite, à gauche du panneau quand un
+    // outil est ouvert
+    #minimap {
+        left: auto;
+        right: max(16px, env(safe-area-inset-right));
+    }
+
+    .minimap-compact {
+        width: $minimap-size-narrow;
+        height: $minimap-size-narrow;
+    }
+
+    body.tool-open #minimap {
+        right: calc(44vw + 12px);
+    }
+
+    body.tool-open .minimap-compact {
+        width: 44px;
+        height: 44px;
+        border-radius: 50%;
     }
 }

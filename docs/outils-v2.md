@@ -172,7 +172,10 @@ avec une poignée et trois hauteurs :
 
 On tire la poignée ou on la touche pour passer d'une hauteur à l'autre. Un outil s'ouvre
 repliée tant qu'il n'y a pas de résultat, passe à mi-hauteur au premier résultat si
-l'outil le demande (`shell.suggest('half')`), jamais plein écran de lui-même. La scène
+l'outil le demande (`shell.suggest('half')` : planéité et point XYZ, dont le résultat se
+lit dans le corps), jamais plein écran de lui-même. Mesure, surface et cubature restent
+repliées : leur résultat tient sur la ligne repliée, et ce qu'on vient de tracer reste
+visible au-dessus (vu à la recette : à mi-hauteur, la feuille cachait la mesure). La scène
 reste visible et manipulable au-dessus. L'ordre du contenu est le même : résultat
 d'abord, réglages en dernier.
 

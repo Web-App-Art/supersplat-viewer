@@ -5,7 +5,7 @@ import { getLocale } from './localization';
 import {
     translator, formatNumber, formatCount, formatLength, readStoredNumber, storeNumber, readStoredText, storeText,
     sceneName, exportBaseName, exportNumber, decimalSeparator, downloadBlob, downloadCsv, createRow, createNote,
-    createField, createSegmented, createStepper, createRange, createSwitch, createCollapseButton, createTabs
+    createField, createSegmented, createStepper, createRange, createSwitch, createTabs
 } from './tool-panel';
 import { ToolPointerHandler } from './tool-pointer-handler';
 import {
@@ -15,6 +15,8 @@ import {
     RULE_CELLS_PER_LENGTH, RULE_POINTS_PER_CELL, RULE_MIN_CELL_POINTS, RULE_SPIKE_MIN, WAVE_WIDTHS
 } from './tool-utils';
 import type { FinestResult, LodUsage, Plane, SplatCenters, WindowResult } from './tool-utils';
+import { getToolContext } from './tools/context';
+import type { ToolContext } from './tools/context';
 import type { Global } from './types';
 
 type FlatnessMeasureState = 'idle' | 'placing' | 'closed';
@@ -148,7 +150,6 @@ const DEFAULT_RULE_LENGTH = 2;
 const DEFAULT_TOLERANCE = 0.005;
 const RULE_LENGTH_STORAGE_KEY = 'artlight.flatness.rule';
 const TAB_STORAGE_KEY = 'artlight.flatness.tab';
-const COLLAPSED_STORAGE_KEY = 'artlight.flatness.collapsed';
 
 type FlatnessTab = 'deviations' | 'rule' | 'settings' | 'export';
 const FLATNESS_TABS: FlatnessTab[] = ['deviations', 'rule', 'settings', 'export'];
@@ -298,6 +299,13 @@ const createRandom = (seed: number) => {
 // Texte du panneau, de l'aide et des exports (clés artlight.flatness.* des
 // fichiers de langue) ; {nom} est remplacé par params.nom.
 const tr = translator('artlight.flatness');
+
+const OWNER = 'flatnessMeasureMode';
+
+type FlatnessSnapshot = {
+    state: FlatnessMeasureState;
+    points: [number, number, number][];
+};
 
 // Lissage gaussien d'une grille à trous (convolution normalisée, séparable) :
 // chaque case mesurée devient la moyenne pondérée des cases mesurées voisines.
@@ -466,22 +474,20 @@ class FlatnessTool {
 
     private drawCanvas: HTMLCanvasElement | null = null;
 
-    private hint: HTMLDivElement | null = null;
+    private active = false;
 
     private updateHandler: ((dt: number) => void) | null = null;
 
     private keyHandler: ((event: KeyboardEvent) => void) | null = null;
 
     // Heatmap panel elements
-    private panel: HTMLDivElement | null = null;
+    private panel: HTMLElement | null = null;
 
     private banner: HTMLDivElement | null = null;
 
     private ruleResults: HTMLDivElement | null = null;
 
     private activeTab = readStoredText(TAB_STORAGE_KEY, 'deviations', v => FLATNESS_TABS.includes(v as FlatnessTab)) as FlatnessTab;
-
-    private collapsed = readStoredText(COLLAPSED_STORAGE_KEY, '0', v => v === '0' || v === '1') === '1';
 
     private heatmapCanvas: HTMLCanvasElement | null = null;
 
@@ -515,11 +521,53 @@ class FlatnessTool {
     constructor(global: Global) {
         this.global = global;
         this.pointerHandler = new ToolPointerHandler(global, {
+            owner: OWNER,
             onCanvasClick: (pos, clientX, clientY) => this.handleClick(pos, clientX, clientY),
             getDraggablePoints: () => (this.state === 'closed' ? this.currentPoints : []),
-            onClear: () => this.clearAll(),
-            isEmpty: () => this.state === 'idle'
+            isTracing: () => this.state === 'placing',
+            removeLastPoint: () => this.undoLastPoint(),
+            abandonTracing: () => this.clearAll(),
+            snapshot: () => this.snapshot(),
+            restore: s => this.restore(s as FlatnessSnapshot),
+            clickLabel: () => this.ctx.say(this.clickWillClose() ? 'history.zone-closed' : 'history.point-added')
         });
+    }
+
+    private get ctx(): ToolContext {
+        return getToolContext();
+    }
+
+    // ── Historique ──
+
+    private snapshot(): FlatnessSnapshot {
+        return { state: this.state, points: this.currentPoints.map(p => [p.x, p.y, p.z]) };
+    }
+
+    private restore(s: FlatnessSnapshot) {
+        this.resetAnalysis();
+        this.currentPoints = s.points.map(p => new Vec3(p[0], p[1], p[2]));
+        this.state = s.state;
+        this.pointerHandler.reset();
+        if (this.state === 'closed') {
+            this.analyze();
+            this.showPanel();
+        } else {
+            this.removePanel();
+        }
+        this.updateHint();
+        this.global.app.renderNextFrame = true;
+    }
+
+    // Le prochain clic fermerait-il la zone (près du premier sommet) ?
+    private clickWillClose() {
+        if (this.state !== 'placing') return false;
+        if (this.currentPoints.length + 1 >= MAX_POINTS) return true;
+        if (this.currentPoints.length < 3) return false;
+        const first = worldToScreen(this.global.camera, this.currentPoints[0]);
+        if (first.behind) return false;
+        const dx = this.pointerHandler.mouseX - first.x;
+        const dy = this.pointerHandler.mouseY - first.y;
+        return dx * dx + dy * dy < (this.ctx.isTouch ? 484 : 400);
     }
 
     activate() {
@@ -540,13 +588,17 @@ class FlatnessTool {
         this.drawCanvas.style.cssText = 'position:fixed;top:0;left:0;pointer-events:none;';
         this.overlay.appendChild(this.drawCanvas);
 
-        this.hint = document.createElement('div');
-        this.hint.id = 'flatnessHint';
-        this.hint.className = 'tool-hint';
-        this.overlay.appendChild(this.hint);
+        this.active = true;
         this.updateHint();
 
         this.pointerHandler.activate();
+
+        // La zone de la fois précédente revient, analysée de nouveau (le
+        // détail chargé a pu changer).
+        if (this.state === 'closed') {
+            this.analyze();
+            this.showPanel();
+        }
 
         // Entrée ferme la zone, Retour arrière retire le dernier sommet.
         this.keyHandler = (event: KeyboardEvent) => {
@@ -555,10 +607,10 @@ class FlatnessTool {
             if (this.state !== 'placing') return;
             if (event.key === 'Enter' && this.currentPoints.length >= 3) {
                 event.preventDefault();
-                this.closePolygon();
+                this.pointerHandler.track(this.ctx.say('history.zone-closed'), () => this.closePolygon());
             } else if (event.key === 'Backspace' || event.key === 'Delete') {
                 event.preventDefault();
-                this.undoLastPoint();
+                this.pointerHandler.track(this.ctx.say('history.point-removed'), () => this.undoLastPoint());
             }
         };
         document.addEventListener('keydown', this.keyHandler);
@@ -598,9 +650,11 @@ class FlatnessTool {
             this.pointerMoveHandler = null;
         }
 
+        this.active = false;
         this.pointerHandler.deactivate();
         this.cancelRecompute();
         this.removePanel();
+        this.ctx.hint.clear(OWNER);
 
         if (this.overlay) {
             this.overlay.remove();
@@ -609,15 +663,9 @@ class FlatnessTool {
 
         this.drawCanvas = null;
         this.mapCanvas = null;
-        this.probe = null;
-        this.lod = null;
-        this.finest = null;
-        this.finestRequest++;
-        this.hint = null;
-        this.currentPoints = [];
-        this.analyzedPoints = [];
-        this.candidates = null;
-        this.state = 'idle';
+        // La zone tracée reste (elle revient à la réouverture) ; l'analyse,
+        // elle, est refaite à ce moment-là.
+        this.resetAnalysis();
     }
 
     destroy() {
@@ -671,10 +719,26 @@ class FlatnessTool {
     }
 
     private clearAll() {
-        this.cancelRecompute();
+        this.resetAnalysis();
         this.currentPoints = [];
-        this.analyzedPoints = [];
         this.state = 'idle';
+        this.colorScaleManual = false;
+        this.removePanel();
+        this.pointerHandler.reset();
+        this.updateHint();
+        this.global.app.renderNextFrame = true;
+    }
+
+    private clearFromButton() {
+        const ctx = this.ctx;
+        const done = this.pointerHandler.track(ctx.say('history.zone-cleared'), () => this.clearAll());
+        if (done) ctx.toast.show(ctx.say('flatness.cleared'), { label: ctx.say('history.undo'), onClick: () => ctx.undo() });
+    }
+
+    // Oublie l'analyse, garde le tracé.
+    private resetAnalysis() {
+        this.cancelRecompute();
+        this.analyzedPoints = [];
         this.view = null;
         this.fittedPlane = null;
         this.lod = null;
@@ -697,47 +761,39 @@ class FlatnessTool {
         this.stats = null;
         this.rule = null;
         this.probe = null;
-        this.colorScaleManual = false;
-        this.removePanel();
-        this.pointerHandler.reset();
-        this.updateHint();
-        this.global.app.renderNextFrame = true;
     }
 
     // ── Aide contextuelle en haut de l'écran ──
 
     private updateHint() {
-        if (!this.hint) return;
+        if (!this.active) return;
+        const ctx = this.ctx;
 
         const n = this.currentPoints.length;
-        let text: string;
+        const keys = [
+            { key: ctx.say('keys.right-click'), label: ctx.say('keys.remove-point') },
+            { key: ctx.say('keys.esc'), label: ctx.say('keys.abandon') }
+        ];
         if (this.state === 'idle') {
-            text = tr('hint.idle');
+            ctx.hint.set(OWNER, { step: 1, of: 3, text: ctx.say('flatness.hint.idle') });
         } else if (this.state === 'placing' && n < 3) {
-            text = tr('hint.more', { n: 3 - n });
+            ctx.hint.set(OWNER, { step: 2, of: 3, text: ctx.say('flatness.hint.more', { n: 3 - n }), keys });
         } else if (this.state === 'placing') {
-            text = tr('hint.close');
+            const close = document.createElement('button');
+            close.className = 'tool-btn primary';
+            close.textContent = tr('hint.close-button');
+            close.addEventListener('click', () => {
+                this.pointerHandler.track(ctx.say('history.zone-closed'), () => this.closePolygon());
+            });
+            ctx.hint.set(OWNER, {
+                step: 3,
+                of: 3,
+                text: ctx.say('flatness.hint.close'),
+                keys: [{ key: ctx.say('keys.enter'), label: ctx.say('keys.close-zone') }, ...keys],
+                extra: [close]
+            });
         } else {
-            text = tr('hint.closed');
-        }
-
-        this.hint.textContent = '';
-        const label = document.createElement('span');
-        label.textContent = text;
-        this.hint.appendChild(label);
-
-        const addButton = (caption: string, primary: boolean, onClick: () => void) => {
-            const button = document.createElement('button');
-            button.textContent = caption;
-            button.className = primary ? 'tool-btn primary' : 'tool-btn';
-            button.addEventListener('click', onClick);
-            this.hint.appendChild(button);
-        };
-
-        if (this.state === 'placing') {
-            if (n >= 3) addButton(tr('hint.close-button'), true, () => this.closePolygon());
-            addButton(tr('hint.undo'), false, () => this.undoLastPoint());
-            addButton(tr('hint.clear'), false, () => this.clearAll());
+            ctx.hint.set(OWNER, { text: ctx.say('flatness.hint.closed'), keys: [{ key: 'Ctrl Z', label: ctx.say('keys.undo') }] });
         }
     }
 
@@ -1785,17 +1841,27 @@ class FlatnessTool {
     // le maintenir enfoncé.
 
     private showPanel() {
-        const scrollTop = this.panel?.scrollTop ?? 0;
-        this.removePanel();
-        if (!this.gridData || !this.stats) return;
+        if (!this.active) return;
+        if (!this.gridData || !this.stats) {
+            this.removePanel();
+            return;
+        }
 
         const data = this.gridData;
+        const ctx = this.ctx;
 
-        this.panel = document.createElement('div');
-        this.panel.id = 'flatnessPanel';
-        this.panel.className = 'tool-panel';
-        this.panel.classList.toggle('collapsed', this.collapsed);
-        this.panel.appendChild(this.createHeader());
+        // Même panneau commun que les autres outils ; reconstruit sur place
+        // (la feuille garde sa hauteur, le corps sa position de défilement).
+        this.panel = ctx.shell.open(OWNER, tr('title'));
+        const scrollTop = this.panel.scrollTop;
+        this.panel.textContent = '';
+        this.heatmapCanvas = null;
+        this.probeMarker = null;
+        this.ruleResults = null;
+        ctx.shell.setActions(OWNER, [
+            { label: ctx.say('shell.clear'), onClick: () => this.clearFromButton() }
+        ]);
+        ctx.shell.suggest('half');
 
         this.banner = document.createElement('div');
         this.banner.className = 'flatness-banner';
@@ -1830,8 +1896,6 @@ class FlatnessTool {
         body.appendChild(this.createTabs());
         this.panel.appendChild(body);
 
-        // Insert into overlay
-        this.overlay.appendChild(this.panel);
         this.panel.scrollTop = scrollTop;
         this.updateProbeMarker();
     }
@@ -1864,7 +1928,7 @@ class FlatnessTool {
 
     private removePanel() {
         if (this.panel) {
-            this.panel.remove();
+            this.ctx.shell.close(OWNER);
             this.panel = null;
             this.heatmapCanvas = null;
             this.probeMarker = null;
@@ -1874,34 +1938,6 @@ class FlatnessTool {
             this.banner = null;
             this.ruleResults = null;
         }
-    }
-
-    private createHeader(): HTMLDivElement {
-        const header = document.createElement('div');
-        header.className = 'tool-header';
-
-        const title = document.createElement('div');
-        title.className = 'tool-title';
-        title.textContent = tr('title');
-
-        const actions = document.createElement('div');
-        actions.className = 'tool-header-actions';
-
-        const reset = document.createElement('button');
-        reset.className = 'tool-btn';
-        reset.textContent = tr('new-zone');
-        reset.addEventListener('click', () => this.clearAll());
-
-        // Réduire / agrandir : le panneau garde l'en-tête et le verdict.
-        const collapse = createCollapseButton(this.collapsed, (collapsed) => {
-            this.collapsed = collapsed;
-            storeText(COLLAPSED_STORAGE_KEY, collapsed ? '1' : '0');
-            this.panel?.classList.toggle('collapsed', collapsed);
-        });
-
-        actions.append(reset, collapse);
-        header.append(title, actions);
-        return header;
     }
 
     // Verdict de la règle et chiffres clés, visibles même panneau réduit.
@@ -1923,8 +1959,10 @@ class FlatnessTool {
             const where = this.ruleLength === 0 ? tr('banner.on-zone') : tr('banner.under', { length: this.ruleLabel(this.ruleLength) });
             banner.dataset.state = ok ? 'ok' : 'ko';
             text.textContent = tr('banner.rule', { verdict: tr(ok ? 'verdict.ok' : 'verdict.ko'), gap: formatLength(rule.worst), where });
+            this.ctx.shell.setSummary(OWNER, `${tr(ok ? 'verdict.ok' : 'verdict.ko')} · ${formatLength(rule.worst)}`);
         } else {
             banner.dataset.state = 'na';
+            this.ctx.shell.setSummary(OWNER, '');
             text.textContent = tr('banner.no-rule', { reason: this.ruleStatusText() });
         }
         main.append(dot, text);

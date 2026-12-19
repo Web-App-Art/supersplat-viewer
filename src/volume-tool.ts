@@ -2,7 +2,12 @@ import { Vec3 } from 'playcanvas';
 
 import { SplatBoxHighlight } from './splat-highlight';
 import { ToolPointerHandler } from './tool-pointer-handler';
-import { worldToScreen, drawEdgeLabel, formatDistance, getSplatCenters, ACCENT_COLOR, accentRgba } from './tool-utils';
+import { worldToScreen, drawEdgeLabel, getSplatCenters, ACCENT_COLOR, accentRgba } from './tool-utils';
+import { getToolContext } from './tools/context';
+import type { ToolContext } from './tools/context';
+import { snapshotCommand } from './tools/history';
+import { addDetails, addNote, addRow, addUnitField, el } from './tools/shell-dom';
+import { count, len, num, onLengthUnitChange, vol } from './tools/unit-setting';
 import type { Global } from './types';
 
 // ARTLIGHT: cubature (TKT-170). On pose une boîte dans la scène, on la déplace
@@ -13,6 +18,17 @@ import type { Global } from './types';
 // fond de la boîte, et on somme hauteur × aire de cellule.
 
 type VolumeState = 'idle' | 'placed';
+
+type V3 = [number, number, number];
+
+type Snapshot = {
+    state: VolumeState;
+    center: V3;
+    halfExtents: V3;
+    yaw: number;
+};
+
+const OWNER = 'volumeMeasureMode';
 
 // Poignées : une par face (±X, ±Y, ±Z locaux), puis le centre en dernier pour
 // que les faces restent attrapables quand la boîte est petite à l'écran.
@@ -77,13 +93,21 @@ class VolumeTool {
 
     private drawCanvas: HTMLCanvasElement | null = null;
 
-    private panel: HTMLDivElement | null = null;
+    private panel: HTMLElement | null = null;
 
     private panelValues: Record<string, HTMLElement> = {};
 
     private yawInput: HTMLInputElement | null = null;
 
-    private lowDensityHint: HTMLDivElement | null = null;
+    private yawBefore: Snapshot | null = null;
+
+    private lowDensityHint: HTMLElement | null = null;
+
+    private moreOpen = false;
+
+    private active = false;
+
+    private offUnit: (() => void) | null = null;
 
     // Splats de la boîte teintés en vert, pour voir ce qui est évalué.
     private highlight: SplatBoxHighlight;
@@ -100,11 +124,21 @@ class VolumeTool {
             this.lastHandles.push(new Vec3());
         }
         this.pointerHandler = new ToolPointerHandler(global, {
+            owner: OWNER,
             onCanvasClick: pos => this.handleClick(pos),
             getDraggablePoints: () => (this.state === 'placed' ? this.handles : []),
-            onClear: () => this.clearAll(),
-            isEmpty: () => this.state === 'idle'
+            // Une boîte se pose d'un clic : il n'y a pas de tracé en cours.
+            isTracing: () => false,
+            removeLastPoint: () => {},
+            abandonTracing: () => {},
+            snapshot: () => this.snapshot(),
+            restore: s => this.restore(s as Snapshot),
+            clickLabel: () => this.ctx.say('history.box-placed')
         });
+    }
+
+    private get ctx(): ToolContext {
+        return getToolContext();
     }
 
     activate() {
@@ -120,12 +154,22 @@ class VolumeTool {
         this.overlay.appendChild(this.drawCanvas);
 
         this.pointerHandler.activate();
+        this.active = true;
+        this.offUnit = onLengthUnitChange(() => this.refresh());
 
         this.updateHandler = () => {
             this.syncFromHandles();
             this.render();
         };
         app.on('update', this.updateHandler);
+
+        // La boîte de la fois précédente revient, recalculée (le détail chargé
+        // a pu changer).
+        if (this.state === 'placed') {
+            this.writeHandles();
+            this.scheduleRecompute(0);
+        }
+        this.refresh();
     }
 
     deactivate() {
@@ -136,9 +180,13 @@ class VolumeTool {
             this.updateHandler = null;
         }
 
+        this.active = false;
+        this.offUnit?.();
+        this.offUnit = null;
         this.pointerHandler.deactivate();
         this.cancelRecompute();
         this.removePanel();
+        this.ctx.hint.clear(OWNER);
         this.highlight.clear();
 
         if (this.overlay) {
@@ -147,8 +195,7 @@ class VolumeTool {
         }
 
         this.drawCanvas = null;
-        this.state = 'idle';
-        this.result = null;
+        // La boîte reste : elle revient à la réouverture.
     }
 
     destroy() {
@@ -173,7 +220,7 @@ class VolumeTool {
 
         this.updateAxes();
         this.writeHandles();
-        this.showPanel();
+        this.refresh();
         this.scheduleRecompute(0);
     }
 
@@ -181,9 +228,54 @@ class VolumeTool {
         this.state = 'idle';
         this.result = null;
         this.cancelRecompute();
-        this.removePanel();
         this.highlight.clear();
         this.pointerHandler.reset();
+        this.refresh();
+    }
+
+    private clearFromButton() {
+        const ctx = this.ctx;
+        const done = this.pointerHandler.track(ctx.say('history.box-cleared'), () => this.clearAll());
+        if (done) ctx.toast.show(ctx.say('volume.cleared'), { label: ctx.say('history.undo'), onClick: () => ctx.undo() });
+    }
+
+    // ── Historique ──
+
+    private snapshot(): Snapshot {
+        const c = this.center, h = this.halfExtents;
+        return { state: this.state, center: [c.x, c.y, c.z], halfExtents: [h.x, h.y, h.z], yaw: this.yaw };
+    }
+
+    private restore(s: Snapshot) {
+        this.state = s.state;
+        this.center.set(...s.center);
+        this.halfExtents.set(...s.halfExtents);
+        this.yaw = s.yaw;
+        this.pointerHandler.reset();
+        this.updateAxes();
+        if (this.state === 'placed') {
+            this.writeHandles();
+            this.scheduleRecompute(0);
+        } else {
+            this.result = null;
+            this.cancelRecompute();
+            this.highlight.clear();
+        }
+        this.refresh();
+    }
+
+    // ── Consigne et panneau ──
+
+    private refresh() {
+        this.global.app.renderNextFrame = true;
+        if (!this.active) return;
+        const ctx = this.ctx;
+        if (this.state === 'idle') {
+            ctx.hint.set(OWNER, { text: ctx.say('volume.hint.place') });
+        } else {
+            ctx.hint.set(OWNER, { text: ctx.say('volume.hint.adjust'), keys: [{ key: 'Ctrl Z', label: ctx.say('keys.undo') }] });
+        }
+        this.showPanel();
     }
 
     // ── Boîte et poignées ──
@@ -508,7 +600,7 @@ class VolumeTool {
         // Volume au-dessus du centre de la boîte.
         const top = worldToScreen(camera, new Vec3().copy(this.axes[1]).mulScalar(this.halfExtents.y).add(this.center));
         if (!top.behind) {
-            const text = this.computing ? '…' : this.result ? formatVolume(this.result.volume) : '?';
+            const text = this.computing ? '…' : this.result ? vol(this.result.volume) : '?';
             ctx.font = 'bold 14px Arial';
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
@@ -527,48 +619,50 @@ class VolumeTool {
     // ── Panneau ──
 
     private showPanel() {
-        this.removePanel();
-
-        this.panel = document.createElement('div');
-        this.panel.id = 'volumePanel';
-
-        const title = document.createElement('div');
-        title.className = 'volume-title';
-        title.textContent = 'Cubature';
-        this.panel.appendChild(title);
-
-        const rows: [string, string][] = [
-            ['volume', 'Volume mesuré'],
-            ['dimensions', 'Boîte (L × l × h)'],
-            ['boxVolume', 'Volume de la boîte'],
-            ['maxHeight', 'Hauteur max.'],
-            ['coverage', 'Couverture'],
-            ['splats', 'Splats analysés']
-        ];
+        const ctx = this.ctx;
+        const body = ctx.shell.open(OWNER, ctx.say('volume.title'));
+        body.textContent = '';
+        this.panel = body;
         this.panelValues = {};
-        for (const [key, label] of rows) {
-            const row = document.createElement('div');
-            row.className = key === 'volume' ? 'volume-row volume-main' : 'volume-row';
-            const l = document.createElement('span');
-            l.textContent = label;
-            const v = document.createElement('span');
-            v.className = 'volume-value';
-            row.append(l, v);
-            this.panel.appendChild(row);
-            this.panelValues[key] = v;
+        this.yawInput = null;
+        this.lowDensityHint = null;
+
+        if (this.state === 'idle') {
+            ctx.shell.setSummary(OWNER, '');
+            addNote(body, ctx.say('volume.empty'));
+            ctx.shell.setActions(OWNER, []);
+            return;
         }
 
-        // Orientation de la boîte autour de la verticale.
-        const yawRow = document.createElement('label');
-        yawRow.className = 'volume-yaw';
-        const yawLabel = document.createElement('span');
-        yawLabel.textContent = 'Rotation';
-        this.yawInput = document.createElement('input');
+        const v = this.panelValues;
+        v.dimensions = addRow(body, ctx.say('volume.box'), '');
+        v.maxHeight = addRow(body, ctx.say('volume.max-height'), '');
+        v.coverage = addRow(body, ctx.say('volume.coverage'), '', ctx.say('volume.coverage-title'));
+
+        // En LOD, le détail chargé dépend de la position de la caméra : après
+        // s'être rapproché, on relance le calcul sans toucher à la boîte.
+        this.lowDensityHint = addNote(body, ctx.say('volume.low-density'), true);
+        this.lowDensityHint.classList.add('hidden');
+
+        // Orientation de la boîte autour de la verticale ; un geste du curseur
+        // est un pas d'historique.
+        const yawRow = el('label', 'shell-field');
+        const yawLabel = el('span', undefined, ctx.say('volume.rotation'));
+        this.yawInput = el('input');
         this.yawInput.type = 'range';
         this.yawInput.min = '-180';
         this.yawInput.max = '180';
         this.yawInput.step = '1';
+        const yawValue = el('span', 'shell-field-value');
+        v.yaw = yawValue;
+        this.yawInput.addEventListener('pointerdown', () => {
+            this.yawBefore ??= this.snapshot();
+        });
+        this.yawInput.addEventListener('keydown', () => {
+            this.yawBefore ??= this.snapshot();
+        });
         this.yawInput.addEventListener('input', () => {
+            this.yawBefore ??= this.snapshot();
             this.yaw = Number(this.yawInput.value) * Math.PI / 180;
             this.updateAxes();
             this.writeHandles();
@@ -576,87 +670,78 @@ class VolumeTool {
             this.scheduleRecompute(RECOMPUTE_DELAY);
             this.global.app.renderNextFrame = true;
         });
-        yawRow.append(yawLabel, this.yawInput);
-        this.panel.appendChild(yawRow);
+        this.yawInput.addEventListener('change', () => {
+            const before = this.yawBefore;
+            this.yawBefore = null;
+            if (!before) return;
+            const command = snapshotCommand(ctx.say('history.box-rotated'), OWNER, before, this.snapshot(), s => this.restore(s));
+            if (command) ctx.history.push(command);
+        });
+        yawRow.append(yawLabel, this.yawInput, yawValue);
+        body.appendChild(yawRow);
 
-        const highlightRow = document.createElement('label');
-        highlightRow.className = 'volume-toggle';
-        const highlightInput = document.createElement('input');
+        const highlightRow = el('label', 'shell-check');
+        const highlightInput = el('input');
         highlightInput.type = 'checkbox';
         highlightInput.checked = this.highlightEnabled;
         highlightInput.addEventListener('change', () => {
             this.highlightEnabled = highlightInput.checked;
             this.updateHighlight();
         });
-        const highlightLabel = document.createElement('span');
-        highlightLabel.textContent = 'Surligner les splats mesurés';
-        highlightRow.append(highlightInput, highlightLabel);
-        this.panel.appendChild(highlightRow);
+        highlightRow.append(highlightInput, el('span', undefined, ctx.say('volume.highlight')));
+        body.appendChild(highlightRow);
 
-        // En LOD, le détail chargé dépend de la position de la caméra : après
-        // s'être rapproché, on relance le calcul sans toucher à la boîte.
-        this.lowDensityHint = document.createElement('div');
-        this.lowDensityHint.className = 'volume-warning hidden';
-        this.lowDensityHint.textContent = 'Peu de splats chargés dans la boîte : rapprochez la caméra pour charger ' +
-            'plus de détail, puis recalculez.';
-        this.panel.appendChild(this.lowDensityHint);
+        const more = addDetails(body, ctx.say('volume.more'), this.moreOpen, (open) => {
+            this.moreOpen = open;
+        });
+        v.boxVolume = addRow(more, ctx.say('volume.box-volume'), '');
+        v.splats = addRow(more, ctx.say('volume.splats'), '');
+        addUnitField(more);
 
-        const recompute = document.createElement('button');
-        recompute.className = 'volume-recompute';
-        recompute.textContent = 'Recalculer';
-        recompute.addEventListener('click', () => this.scheduleRecompute(0));
-        this.panel.appendChild(recompute);
+        addNote(body, ctx.say('volume.note'));
 
-        const note = document.createElement('div');
-        note.className = 'volume-note';
-        note.textContent = 'Volume plein sous l’enveloppe visible, mesuré depuis le fond de la boîte. ' +
-            'Glissez les poignées pour ajuster, clic droit ou Échap pour effacer.';
-        this.panel.appendChild(note);
-
-        this.overlay?.appendChild(this.panel);
+        ctx.shell.setActions(OWNER, [
+            { label: ctx.say('volume.recompute'), onClick: () => this.scheduleRecompute(0) },
+            { label: ctx.say('shell.clear'), onClick: () => this.clearFromButton() }
+        ]);
         this.updatePanel();
     }
 
     private updatePanel() {
-        if (!this.panel) return;
+        if (!this.panel || this.state !== 'placed') return;
+        const ctx = this.ctx;
 
         const { x: hx, y: hy, z: hz } = this.halfExtents;
         const v = this.panelValues;
         const r = this.result;
         const pending = this.computing || !r;
 
-        v.volume.textContent = this.computing ? 'calcul…' : r ? formatVolume(r.volume) : 'splats indisponibles';
-        v.dimensions.textContent = `${formatDistance(2 * hx)} × ${formatDistance(2 * hz)} × ${formatDistance(2 * hy)}`;
-        v.boxVolume.textContent = formatVolume(8 * hx * hy * hz);
-        v.maxHeight.textContent = pending ? '–' : formatDistance(r.maxHeight);
-        v.coverage.textContent = pending ? '–' : `${Math.round(r.coverage * 100)} %`;
-        v.splats.textContent = pending ? '–' : r.splatCount.toLocaleString('fr-FR');
+        ctx.shell.setSummary(OWNER, this.computing ? ctx.say('volume.computing') : r ? vol(r.volume) : ctx.say('volume.unavailable'));
+        v.dimensions.textContent = `${len(2 * hx)} × ${len(2 * hz)} × ${len(2 * hy)}`;
+        v.boxVolume.textContent = vol(8 * hx * hy * hz);
+        v.maxHeight.textContent = pending ? '–' : len(r.maxHeight);
+        v.coverage.textContent = pending ? '–' : `${num(r.coverage * 100, 0)} %`;
+        v.splats.textContent = pending ? '–' : count(r.splatCount);
         this.lowDensityHint?.classList.toggle('hidden', pending || r.splatCount >= LOW_DENSITY_SPLATS);
 
+        let deg = Math.round(this.yaw * 180 / Math.PI);
+        if (deg > 180) deg -= 360;
+        if (deg < -180) deg += 360;
+        if (v.yaw) v.yaw.textContent = `${num(deg, 0)}°`;
         if (this.yawInput && document.activeElement !== this.yawInput) {
-            let deg = Math.round(this.yaw * 180 / Math.PI);
-            if (deg > 180) deg -= 360;
-            if (deg < -180) deg += 360;
             this.yawInput.value = String(deg);
         }
     }
 
     private removePanel() {
         if (this.panel) {
-            this.panel.remove();
+            this.ctx.shell.close(OWNER);
             this.panel = null;
             this.panelValues = {};
             this.yawInput = null;
             this.lowDensityHint = null;
         }
     }
-}
-
-function formatVolume(volume: number): string {
-    if (volume >= 0.1) {
-        return `${volume.toFixed(3)} m³`;
-    }
-    return `${Math.round(volume * 1e6).toLocaleString('fr-FR')} cm³`;
 }
 
 export { VolumeTool };

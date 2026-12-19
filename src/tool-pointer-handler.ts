@@ -2,20 +2,28 @@ import { Vec3 } from 'playcanvas';
 import type { Entity } from 'playcanvas';
 
 import { TAP_EPSILON } from './input/shared';
-import { localize } from './localization';
 import { Picker } from './picker';
 import { closeTools, findPointNear } from './tool-utils';
+import { getToolContext } from './tools/context';
+import type { ToolMode } from './tools/context';
 import { TranslateGizmo } from './translate-gizmo';
 import type { GizmoAxis } from './translate-gizmo';
 import type { Global } from './types';
 
+// ARTLIGHT (outils v2, lot A) : un outil dit s'il a un tracé en cours (clic
+// droit court : retirer son dernier point ; Échap : l'abandonner), et donne
+// une photographie de son état pour l'historique commun (Ctrl+Z).
 export interface ToolPointerCallbacks {
+    owner: ToolMode;
     onCanvasClick(pos: Vec3, clientX: number, clientY: number): void;
     getDraggablePoints(): Vec3[];
-    onClear(): void;
-    // ARTLIGHT (TKT-242) : vrai quand il n'y a rien à effacer ; Échap ferme
-    // alors l'outil.
-    isEmpty(): boolean;
+    isTracing(): boolean;
+    removeLastPoint(): void;
+    abandonTracing(): void;
+    snapshot(): unknown;
+    restore(state: unknown): void;
+    // Nom du geste d'un clic dans la scène (« Point posé » par défaut).
+    clickLabel?(): string;
 }
 
 // Fenêtre pendant laquelle un Échap est attribué à la sortie de capture souris.
@@ -32,51 +40,40 @@ const uiPopupOpen = () => !!document.querySelector(
 // entier : son espace vide laisse encore poser un point.
 const UI_SELECTOR = [
     '#controlsWrap .buttonGroup', '#controlsWrap .subBar', '#timelineContainer',
-    '#minimap', '#equipementsPanel', '.tool-panel', '.tool-hint',
+    '#minimap', '#equipementsPanel', '.tool-panel', '.tool-hint', '#toolShell', '#toolToast',
+    '#phoneTop', '#sectionPanel', '#sectionFolder',
     '#volumePanel', '#measurePanel', '#pointPanel', '#settingsPanel', '#infoPanelContent'
 ].join(', ');
 
+// Prise d'un sommet ou d'une poignée : 20 px à la souris, 22 px au doigt
+// (rayons au carré).
+const GRAB_RADIUS_SQ_MOUSE = 400;
+const GRAB_RADIUS_SQ_TOUCH = 484;
+
+// Appui long du doigt : au bout de 250 ms sans bouger, un réticule apparaît
+// au-dessus du doigt (jamais dessous, où le doigt le cacherait) ; on glisse
+// pour viser, on relâche pour poser. La loupe du lot B le remplacera.
+const AIM_DELAY_MS = 250;
+const AIM_OFFSET_PX = 110;
+const AIM_MOVE_CANCEL_PX = 10;
+
 // ARTLIGHT (TKT-224) : sans float32 blendable, le picking passe en 16F avec
 // une passe d'affinage. On le signale une fois par chargement de page, à la
-// première activation d'un outil de mesure.
-const LOW_PRECISION_NOTICE_MS = 6000;
+// première activation d'un outil de mesure, par une consigne passagère.
 let lowPrecisionNoticeShown = false;
 
 const showLowPrecisionNotice = () => {
     if (lowPrecisionNoticeShown) return;
     lowPrecisionNoticeShown = true;
-
-    const notice = document.createElement('div');
-    notice.id = 'lowPrecisionNotice';
-    notice.textContent = localize('artlight.low-precision-picking');
-    notice.style.cssText = `
-        position: fixed;
-        top: 16px;
-        left: 50%;
-        transform: translateX(-50%);
-        max-width: calc(100vw - 32px);
-        box-sizing: border-box;
-        background: rgba(24, 24, 27, 0.92);
-        border: 1px solid rgba(255, 255, 255, 0.12);
-        border-radius: 8px;
-        padding: 8px 14px;
-        color: #e4e4e7;
-        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-        font-size: 13px;
-        z-index: 1000;
-        pointer-events: none;
-        transition: opacity 0.4s;
-    `;
-    document.body.appendChild(notice);
-    setTimeout(() => {
-        notice.style.opacity = '0';
-        setTimeout(() => notice.remove(), 400);
-    }, LOW_PRECISION_NOTICE_MS);
+    const ctx = getToolContext();
+    ctx.hint.flash(ctx.say('low-precision-picking'));
 };
 
 class ToolPointerHandler {
     selectedIndex = -1;
+
     mouseX = 0;
+
     mouseY = 0;
 
     get isDragging(): boolean {
@@ -84,33 +81,73 @@ class ToolPointerHandler {
     }
 
     private global: Global;
+
     private picker: Picker;
+
     private callbacks: ToolPointerCallbacks;
 
     private gizmo = new TranslateGizmo();
+
     private activeAxis: GizmoAxis = null;
+
     private hoverAxis: GizmoAxis = null;
+
     private dragOrigin = new Vec3();
+
     private dragGrabOffset = new Vec3();
+
     private dragAxisGrabOffset = new Vec3();
 
     private dragIndex = -1;
+
     private dragPlaneNormal = new Vec3();
+
     private dragPlanePoint = new Vec3();
 
     private downX = 0;
+
     private downY = 0;
+
     private isDown = false;
+
     private downOnCanvas = false;
 
     private rightDownX = 0;
+
     private rightDownY = 0;
+
     private rightIsDown = false;
 
+    // Photographie de l'outil au début d'un glisser, pour l'historique.
+    private dragBefore: unknown = null;
+
+    // Appui long du doigt (voir AIM_DELAY_MS).
+    private aimTimer: ReturnType<typeof setTimeout> | null = null;
+
+    private aiming = false;
+
+    private aimPointerId = -1;
+
+    private aimX = 0;
+
+    private aimY = 0;
+
+    private touches = new Set<number>();
+
+    private reticle: HTMLDivElement | null = null;
+
+    private _onAimMove: ((e: PointerEvent) => void) | null = null;
+
+    private _onPointerCancel: ((e: PointerEvent) => void) | null = null;
+
     private _onDocumentPointerDown: ((e: PointerEvent) => void) | null = null;
+
     private _onDocumentPointerMove: ((e: PointerEvent) => void) | null = null;
+
     private _onDocumentPointerUp: ((e: PointerEvent) => void) | null = null;
+
     private _onCanvasContextMenu: ((e: Event) => void) | null = null;
+
     private _keyHandler: ((e: KeyboardEvent) => void) | null = null;
 
     private _onPointerLockChange: (() => void) | null = null;
@@ -120,12 +157,20 @@ class ToolPointerHandler {
     // Change à chaque fermeture de l'outil : le picking est asynchrone, et sa
     // réponse peut arriver une fois l'outil fermé.
     private session = 0;
+
     private _savedCursor = '';
 
     constructor(global: Global, callbacks: ToolPointerCallbacks) {
         this.global = global;
         this.picker = new Picker(global.app, global.camera);
         this.callbacks = callbacks;
+    }
+
+    // Geste suivi par l'historique commun : photographie avant, geste,
+    // photographie après ; rien n'est empilé si rien n'a changé.
+    track(label: string, mutate: () => void): boolean {
+        const { owner, snapshot, restore } = this.callbacks;
+        return getToolContext().track(owner, label, () => snapshot(), s => restore(s), mutate);
     }
 
     renderGizmo(ctx: CanvasRenderingContext2D, camera: Entity, worldPos: Vec3) {
@@ -155,6 +200,10 @@ class ToolPointerHandler {
                 this.rightIsDown = true;
                 return;
             }
+
+            if (event.pointerType === 'touch') this.touches.add(event.pointerId);
+            // Un second doigt annule la visée : c'est un zoom ou un déplacement.
+            if (this.touches.size > 1) this.cancelAim();
 
             if (event.button !== 0) return;
 
@@ -186,12 +235,15 @@ class ToolPointerHandler {
             }
 
             if (points.length > 0) {
-                const hitIdx = findPointNear(this.global.camera, points, event.clientX, event.clientY);
+                const hitIdx = findPointNear(this.global.camera, points, event.clientX, event.clientY, this.grabRadius(event));
                 if (hitIdx !== -1) {
                     this.startDrag(points, hitIdx, event.clientX, event.clientY);
                     event.stopPropagation();
+                    return;
                 }
             }
+
+            if (event.pointerType === 'touch' && this.touches.size === 1) this.armAim(event);
         };
         document.addEventListener('pointerdown', this._onDocumentPointerDown, true);
 
@@ -232,19 +284,32 @@ class ToolPointerHandler {
         document.addEventListener('pointermove', this._onDocumentPointerMove);
 
         this._onDocumentPointerUp = (event: PointerEvent) => {
-            // Right-click release: clear only if it was a short click (not a pan drag)
+            this.touches.delete(event.pointerId);
+
+            // ARTLIGHT (outils v2, D3) : un clic droit court retire le dernier
+            // point du tracé en cours, et rien d'autre. Sans tracé, il ne fait
+            // rien ; glissé, il reste le déplacement de la vue.
             if (event.button === 2 && this.rightIsDown) {
                 this.rightIsDown = false;
                 const dx = event.clientX - this.rightDownX;
                 const dy = event.clientY - this.rightDownY;
-                if (dx * dx + dy * dy < 25) {
-                    this.callbacks.onClear();
+                if (dx * dx + dy * dy < 25 && this.callbacks.isTracing()) {
+                    this.track(getToolContext().say('history.point-removed'), () => this.callbacks.removeLastPoint());
                 }
                 return;
             }
 
             if (event.button !== 0 || !this.isDown) return;
             this.isDown = false;
+
+            // Visée au doigt : le point se pose sous le réticule.
+            if (this.aiming && event.pointerId === this.aimPointerId) {
+                const x = this.aimX, y = this.aimY;
+                this.cancelAim();
+                this.pickAt(x, y);
+                return;
+            }
+            this.cancelAim();
 
             // If we were dragging, just stop the drag
             if (this.dragIndex >= 0) {
@@ -269,18 +334,41 @@ class ToolPointerHandler {
             if (Math.abs(dx) + Math.abs(dy) >= TAP_EPSILON) return;
 
             events.fire('inputEvent', 'interact');
-
-            const rect = appCanvas.getBoundingClientRect();
-            const x = (event.clientX - rect.left) / rect.width;
-            const y = (event.clientY - rect.top) / rect.height;
-
-            const session = this.session;
-            this.picker.pick(x, y).then((pos) => {
-                if (!pos || session !== this.session) return;
-                this.callbacks.onCanvasClick(pos, event.clientX, event.clientY);
-            });
+            this.pickAt(event.clientX, event.clientY);
         };
         document.addEventListener('pointerup', this._onDocumentPointerUp);
+
+        // Pendant la visée, le glisser du doigt déplace le réticule et non la
+        // vue : les mouvements sont arrêtés avant la caméra (phase de capture).
+        this._onAimMove = (event: PointerEvent) => {
+            if (event.pointerId !== this.aimPointerId) return;
+            if (this.aimTimer && !this.aiming) {
+                const dx = event.clientX - this.downX;
+                const dy = event.clientY - this.downY;
+                if (dx * dx + dy * dy > AIM_MOVE_CANCEL_PX * AIM_MOVE_CANCEL_PX) this.cancelAim();
+                return;
+            }
+            if (!this.aiming) return;
+            event.stopPropagation();
+            const rect = appCanvas.getBoundingClientRect();
+            if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) {
+                // Hors de la scène : la pose est annulée.
+                this.cancelAim();
+                this.isDown = false;
+                return;
+            }
+            this.moveAim(event.clientX, event.clientY);
+        };
+        document.addEventListener('pointermove', this._onAimMove, true);
+
+        this._onPointerCancel = (event: PointerEvent) => {
+            this.touches.delete(event.pointerId);
+            if (event.pointerId === this.aimPointerId) {
+                this.cancelAim();
+                this.isDown = false;
+            }
+        };
+        document.addEventListener('pointercancel', this._onPointerCancel, true);
 
         this._onCanvasContextMenu = (event: Event) => {
             event.preventDefault();
@@ -299,14 +387,16 @@ class ToolPointerHandler {
         };
         document.addEventListener('pointerlockchange', this._onPointerLockChange);
 
-        // ARTLIGHT (TKT-242) : un premier Échap efface la mesure, le suivant
-        // ferme l'outil.
+        // ARTLIGHT (outils v2, D3) : Échap abandonne le tracé en cours (geste
+        // annulable) ; sans tracé, il ferme l'outil, qui garde ce qu'il a.
         this._keyHandler = (event: KeyboardEvent) => {
             if (event.key !== 'Escape' || this.escapeUsedByNavigation() || uiPopupOpen()) return;
-            if (this.callbacks.isEmpty()) {
-                closeTools(this.global.state);
+            const target = event.target as HTMLElement | null;
+            if (target?.closest?.('input, textarea, select, [contenteditable]')) return;
+            if (this.callbacks.isTracing()) {
+                this.track(getToolContext().say('history.tracing-abandoned'), () => this.callbacks.abandonTracing());
             } else {
-                this.callbacks.onClear();
+                closeTools(this.global.state);
             }
         };
         document.addEventListener('keydown', this._keyHandler);
@@ -342,6 +432,17 @@ class ToolPointerHandler {
             document.removeEventListener('pointerlockchange', this._onPointerLockChange);
             this._onPointerLockChange = null;
         }
+        if (this._onAimMove) {
+            document.removeEventListener('pointermove', this._onAimMove, true);
+            this._onAimMove = null;
+        }
+        if (this._onPointerCancel) {
+            document.removeEventListener('pointercancel', this._onPointerCancel, true);
+            this._onPointerCancel = null;
+        }
+        this.cancelAim();
+        this.touches.clear();
+        this.finishDragHistory();
 
         appCanvas.style.cursor = this._savedCursor;
         document.getElementById('ui')?.style.removeProperty('cursor');
@@ -375,7 +476,58 @@ class ToolPointerHandler {
             (captureMode && state.gamingControls && state.inputMode === 'desktop');
     }
 
+    private grabRadius(event: PointerEvent): number {
+        return event.pointerType === 'touch' ? GRAB_RADIUS_SQ_TOUCH : GRAB_RADIUS_SQ_MOUSE;
+    }
+
+    private pickAt(clientX: number, clientY: number) {
+        const appCanvas = this.global.app.graphicsDevice.canvas as HTMLCanvasElement;
+        const rect = appCanvas.getBoundingClientRect();
+        const x = (clientX - rect.left) / rect.width;
+        const y = (clientY - rect.top) / rect.height;
+
+        const session = this.session;
+        this.picker.pick(x, y).then((pos) => {
+            if (!pos || session !== this.session) return;
+            const label = this.callbacks.clickLabel?.() ?? getToolContext().say('history.point-added');
+            this.track(label, () => this.callbacks.onCanvasClick(pos, clientX, clientY));
+        });
+    }
+
+    private armAim(event: PointerEvent) {
+        this.cancelAim();
+        this.aimPointerId = event.pointerId;
+        this.aimTimer = setTimeout(() => {
+            this.aimTimer = null;
+            if (!this.isDown || this.touches.size > 1) return;
+            this.aiming = true;
+            this.moveAim(this.downX, this.downY);
+        }, AIM_DELAY_MS);
+    }
+
+    private moveAim(fingerX: number, fingerY: number) {
+        this.aimX = fingerX;
+        this.aimY = Math.max(12, fingerY - AIM_OFFSET_PX);
+        if (!this.reticle) {
+            this.reticle = document.createElement('div');
+            this.reticle.className = 'tool-aim';
+            document.getElementById('ui')?.appendChild(this.reticle);
+        }
+        this.reticle.style.left = `${this.aimX}px`;
+        this.reticle.style.top = `${this.aimY}px`;
+    }
+
+    private cancelAim() {
+        if (this.aimTimer) clearTimeout(this.aimTimer);
+        this.aimTimer = null;
+        this.aiming = false;
+        this.aimPointerId = -1;
+        this.reticle?.remove();
+        this.reticle = null;
+    }
+
     private startDrag(points: Vec3[], index: number, clientX: number, clientY: number) {
+        this.dragBefore = this.callbacks.snapshot();
         this.dragIndex = index;
         this.selectedIndex = index;
         this.activeAxis = null;
@@ -394,6 +546,7 @@ class ToolPointerHandler {
     }
 
     private startAxisDrag(points: Vec3[], index: number, axis: GizmoAxis, clientX: number, clientY: number) {
+        this.dragBefore = this.callbacks.snapshot();
         this.dragIndex = index;
         this.selectedIndex = index;
         this.activeAxis = axis;
@@ -471,6 +624,24 @@ class ToolPointerHandler {
     private stopDrag() {
         this.dragIndex = -1;
         this.activeAxis = null;
+        this.finishDragHistory();
+    }
+
+    // Un point déplacé s'empile au relâchement, un seul geste par glisser.
+    private finishDragHistory() {
+        if (this.dragBefore === null) return;
+        const before = this.dragBefore;
+        this.dragBefore = null;
+        const { owner, snapshot, restore } = this.callbacks;
+        const after = snapshot();
+        if (JSON.stringify(before) !== JSON.stringify(after)) {
+            getToolContext().history.push({
+                label: getToolContext().say('history.point-moved'),
+                owner,
+                undo: () => restore(before),
+                redo: () => restore(after)
+            });
+        }
     }
 }
 
