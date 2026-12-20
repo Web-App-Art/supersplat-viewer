@@ -270,4 +270,7 @@ writeFileSync(join(out, 'tas-1.json'), settings({ position: [7.2, 7.5, 12.5], ta
 writeFileSync(join(out, 'tas-2.json'), settings({ position: [13.0, 7.0, 6.5], target: [7.2, 0.3, 6.0], fov: 55 }));
 writeFileSync(join(out, 'tas-3.json'), settings({ position: [3.0, 8.0, 11.5], target: [7.2, 0.3, 6.0], fov: 55 }));
 copyFileSync(new URL('../tests/donnees/maison-releve.glb', import.meta.url), join(out, 'maquette.glb'));
+// Lot B : les écarts de la maquette au relevé, tels que le CRM les convertit
+// d'un rapport du moteur (fabriqué : le mur est décalé de 5 cm).
+copyFileSync(new URL('../tests/donnees/ecarts-maison.json', import.meta.url), join(out, 'ecarts.json'));
 console.log(`${n} splats, ${(data.byteLength / 1e6).toFixed(1)} Mo -> ${out}/scene.ply`);

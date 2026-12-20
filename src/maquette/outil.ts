@@ -36,9 +36,11 @@ import type { Global } from '../types';
 import { definirAccrocheMaquette, definirCoupeMaquette } from './accroche';
 import type { AccrocheMaquette, SegmentMaquette } from './accroche';
 import { libelleCategorie, nomClasse, ORDRE_CATEGORIES } from './classes';
-import { CATEGORIES_CACHEES, COULEURS_ORIGINE, CoucheMaquette } from './couche';
-import type { Affichage, Couleurs } from './couche';
+import { CATEGORIES_CACHEES, COULEURS_ORIGINE, COULEUR_SANS_ECART, CoucheMaquette } from './couche';
+import type { Affichage, Couleurs, Rgb } from './couche';
 import { couperMaquette } from './coupe';
+import { couleurEcart, etatAffiche, facesHorsTolerance, facesParElement, LEGENDE_ECARTS, lireEcarts, synthetiser, TOLERANCE_DEFAUT, TOLERANCES } from './ecarts';
+import type { FaceEcart, FichierEcarts } from './ecarts';
 import { assembler, centreElement, rangElement } from './modele';
 import type { ModeleMaquette, P3 } from './modele';
 import { areteProche, construireIndex, lancerRayon, sommetProche } from './pointage';
@@ -76,7 +78,12 @@ type Chargee = {
     modele: ModeleMaquette | null;
     index: IndexMaquette | null;
     couche: CoucheMaquette | null;
+    // Lot B : la carte des écarts, si la maquette en porte une.
+    ecarts: FichierEcarts | 'chargement' | 'erreur' | null;
 };
+
+// Liste des faces hors tolérance : au plus autant de lignes.
+const ALERTES_MAX = 30;
 
 type Calage = {
     couples: CouplePoints[];
@@ -139,6 +146,12 @@ class OutilMaquette {
     // Adresse signée expirée : relance attendue de la page.
     private attenteUrl: ((url: string) => void) | null = null;
 
+    // Lot B : tolérance choisie (m) ; « Par écart » demandé par la page avant
+    // que les écarts soient lus.
+    private tolerance: number = TOLERANCE_DEFAUT;
+
+    private couleurDemandee: Couleurs | null = null;
+
     constructor(global: Global) {
         this.global = global;
         this.demande = lireDemandeAdresse(location.search, LOCAL);
@@ -162,6 +175,7 @@ class OutilMaquette {
         surMessageHote('artlight:config', data => this.configHote(data));
         surMessageHote('artlight:maquette-aller', data => this.allerDemande(data));
         surMessageHote('artlight:maquette-capturer', () => this.capturer());
+        surMessageHote('artlight:maquette-couleurs', data => this.couleursHote(data));
         surMessageHote('artlight:maquette-url', (data) => {
             if (typeof data.url !== 'string' || data.maquetteId !== this.choisie) return;
             const m = this.maquettes.find(x => x.id === data.maquetteId);
@@ -237,6 +251,9 @@ class OutilMaquette {
             } else {
                 const avant = this.chargee.recue;
                 this.chargee.recue = neuve;
+                if (neuve.ecarts !== avant.ecarts && (neuve.ecarts === null || typeof this.chargee.ecarts !== 'object' || this.chargee.ecarts === null)) {
+                    this.chargerEcarts();
+                }
                 if (neuve.pose && (neuve.pose.join() !== avant.pose?.join() || neuve.poseValidee !== avant.poseValidee)) {
                     this.poser({ pose: neuve.pose, provenance: 'donnee', validee: neuve.poseValidee, controle: null, ecartControle: null });
                 }
@@ -291,7 +308,8 @@ class OutilMaquette {
         this.chargement = this.lire(recue)
         .then(async (lue) => {
             if (this.choisie !== recue.id) return;
-            this.chargee = { recue, lue, pose: null, raisonSansPose: null, modele: null, index: null, couche: null };
+            this.chargee = { recue, lue, pose: null, raisonSansPose: null, modele: null, index: null, couche: null, ecarts: null };
+            this.chargerEcarts();
             const p = await this.poseInitiale(recue, lue);
             if (this.choisie !== recue.id || !this.chargee) return;
             if ('raison' in p) {
@@ -374,10 +392,11 @@ class OutilMaquette {
         c.index = construireIndex(c.modele.positions, c.modele.triangles);
         c.couche = new CoucheMaquette(app, camera, c.modele);
         const lourde = this.lourde();
-        c.couche.regler(etat ? {
-            ...etat,
-            affichage: lourde ? 'aretes' : etat.affichage
-        } : { affichage: 'aretes' });
+        c.couche.regler({
+            ...(etat ? { ...etat, affichage: lourde ? 'aretes' : etat.affichage } : { affichage: 'aretes' }),
+            couleursEcart: this.couleursEcart(c),
+            ...(this.couleurDemandee && (this.couleurDemandee !== 'ecart' || this.ecartsLus(c)) ? { couleurs: this.couleurDemandee } : {})
+        });
         c.couche.enabled = allumee;
         c.couche.quandChange = this.dessinChange;
         this.dessinChange();
@@ -611,6 +630,116 @@ class OutilMaquette {
             provenance: p.provenance === 'georef' ? 'GEOREF' : 'TROIS_POINTS',
             controle: p.controle ?? { rotationDeg: rotationDeg ?? null, ecartControle: p.ecartControle }
         });
+    }
+
+    // ── Écarts (lot B) ──
+
+    private ecartsLus(c: Chargee | null = this.chargee): FichierEcarts | null {
+        return c?.ecarts && typeof c.ecarts === 'object' ? c.ecarts : null;
+    }
+
+    private urlEcarts(recue: MaquetteRecue): string | null {
+        if (recue.ecarts) return recue.ecarts;
+        if (recue.id === 'local' && LOCAL && this.demande.ecarts) return new URL(this.demande.ecarts, location.href).href;
+        return null;
+    }
+
+    private chargerEcarts() {
+        const c = this.chargee;
+        if (!c) return;
+        const url = this.urlEcarts(c.recue);
+        if (!url) {
+            c.ecarts = null;
+            this.appliquerEcarts();
+            return;
+        }
+        c.ecarts = 'chargement';
+        fetch(url)
+        .then(r => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+        .then((brut) => {
+            if (this.chargee !== c) return;
+            c.ecarts = lireEcarts(brut) ?? 'erreur';
+        })
+        .catch((e) => {
+            console.warn('Écarts de la maquette : indisponibles', e);
+            if (this.chargee === c) c.ecarts = 'erreur';
+        })
+        .finally(() => {
+            if (this.chargee !== c) return;
+            this.appliquerEcarts();
+            this.rafraichir();
+        });
+    }
+
+    // Une couleur par élément : celle de sa face la plus éloignée du relevé.
+    private couleursEcart(c: Chargee): (Rgb | null)[] | null {
+        const f = this.ecartsLus(c);
+        if (!f) return null;
+        const parElement = facesParElement(f, this.tolerance);
+        return c.lue.meta.elements.map((e) => {
+            const pire = parElement.get(e.id)?.[0];
+            if (!pire) return null;
+            const [r, g, b] = couleurEcart(pire, this.tolerance);
+            return [r * 255, g * 255, b * 255] as Rgb;
+        });
+    }
+
+    private appliquerEcarts() {
+        const c = this.chargee;
+        if (!c?.couche) return;
+        const reglage: { couleursEcart: (Rgb | null)[] | null, couleurs?: Couleurs } = { couleursEcart: this.couleursEcart(c) };
+        if (this.couleurDemandee === 'ecart' && reglage.couleursEcart) reglage.couleurs = 'ecart';
+        else if (c.couche.etat.couleurs === 'ecart' && !reglage.couleursEcart) reglage.couleurs = 'categorie';
+        c.couche.regler(reglage);
+    }
+
+    // Les écarts se lisent sur les faces : en arêtes seules, on ne verrait
+    // qu'un trait de couleur. « Par écart » passe en fantôme, sauf sur une
+    // maquette lourde qui reste en arêtes.
+    private reglageCouleurs(c: Chargee, v: Couleurs): { couleurs: Couleurs, affichage?: Affichage } {
+        if (v !== 'ecart' || !c.couche || c.couche.etat.affichage !== 'aretes' || this.lourde()) return { couleurs: v };
+        return { couleurs: v, affichage: 'fantome' };
+    }
+
+    // La page (CRM, mode « Écarts ») demande la couleur de la maquette.
+    private couleursHote(data: Record<string, unknown>) {
+        const v = data.couleurs;
+        if (v !== 'ecart' && v !== 'categorie' && v !== 'uniforme' && v !== 'origine') return;
+        this.couleurDemandee = v;
+        const c = this.chargee;
+        if (c?.couche && (v !== 'ecart' || this.ecartsLus(c))) c.couche.regler(this.reglageCouleurs(c, v));
+        this.rafraichir();
+    }
+
+    private choisirTolerance(t: number) {
+        this.tolerance = t;
+        this.appliquerEcarts();
+        this.rafraichir();
+    }
+
+    private longueur(m: number): string {
+        const a = Math.abs(m);
+        if (a < 0.01) return `${nombre(a * 1000, 0)}${NBSP}mm`;
+        // Au millimètre, sans « ,0 » pour un nombre rond de centimètres.
+        const cm = Math.round(a * 1000) / 10;
+        return `${nombre(cm, Number.isInteger(cm) ? 0 : 1)}${NBSP}cm`;
+    }
+
+    private libelleFace(f: FaceEcart, faces: number): string {
+        if (f.face === 'dessus') return this.ctx.say('maquette.ecarts.face.dessus');
+        if (faces < 2) return this.ctx.say('maquette.ecarts.face.seule');
+        return this.ctx.say(f.face === '+' ? 'maquette.ecarts.face.une' : 'maquette.ecarts.face.autre');
+    }
+
+    private phraseEcart(f: FaceEcart): string {
+        const say = this.ctx.say;
+        const e = etatAffiche(f, this.tolerance);
+        if (e === 'deduite') return say(f.origine === 'suppose' ? 'maquette.ecarts.phrase.suppose' : 'maquette.ecarts.phrase.deduit');
+        if (e === 'non-conclu' || f.ecart === null) return say('maquette.ecarts.phrase.non-conclu');
+        if (Math.abs(f.ecart) < 0.0005) return say('maquette.ecarts.phrase.suit');
+        const sol = f.face === 'dessus';
+        const cle = f.ecart < 0 ? (sol ? 'dessus' : 'avant') : (sol ? 'dessous' : 'retrait');
+        return say(`maquette.ecarts.phrase.${cle}`, { d: this.longueur(f.ecart) });
     }
 
     // ── Élément ──
@@ -1066,11 +1195,20 @@ class OutilMaquette {
             { value: 'uniforme', label: ctx.say('maquette.couleur.uniforme') }
         ];
         if (avecOrigine) couleurs.push({ value: 'origine', label: ctx.say('maquette.couleur.origine') });
+        if (this.ecartsLus(c)) couleurs.push({ value: 'ecart', label: ctx.say('maquette.couleur.ecart') });
         addSectionTitle(body, ctx.say('maquette.couleur'));
-        body.appendChild(createSegmented(couleurs, etat.couleurs, (v) => {
-            couche.regler({ couleurs: v });
+        const choixCouleur = createSegmented(couleurs, etat.couleurs, (v) => {
+            this.couleurDemandee = null;
+            couche.regler(this.reglageCouleurs(c, v));
             this.rafraichir();
-        }));
+        });
+        // Quatre choix ne tiennent pas sur une ligne : deux par ligne.
+        if (couleurs.length > 3) choixCouleur.classList.add('maquette-choix-grille');
+        body.appendChild(choixCouleur);
+        if (c.ecarts === 'chargement') addNote(body, ctx.say('maquette.ecarts.chargement'));
+        else if (c.ecarts === 'erreur') addNote(body, ctx.say('maquette.ecarts.erreur'), true);
+        const ecarts = this.ecartsLus(c);
+        if (etat.couleurs === 'ecart' && ecarts) this.sectionEcarts(body, c, ecarts);
         if (etat.couleurs === 'origine') {
             const legende = el('div', 'maquette-legende');
             for (const o of ['mesure', 'deduit', 'suppose'] as const) {
@@ -1111,6 +1249,91 @@ class OutilMaquette {
         }
     }
 
+    private sectionEcarts(body: HTMLElement, c: Chargee, f: FichierEcarts) {
+        const ctx = this.ctx;
+        const tol = this.tolerance;
+        addSectionTitle(body, ctx.say('maquette.ecarts.titre'));
+        const s = synthetiser(f.faces, tol);
+        addNote(body, s.dansTolerance === null ?
+            ctx.say('maquette.ecarts.peu') :
+            ctx.say('maquette.ecarts.synthese', { part: `${nombre(s.dansTolerance * 100, 0)}${NBSP}%`, tolerance: this.longueur(tol) }));
+        if (f.calcul.le) {
+            const d = new Date(f.calcul.le);
+            if (!Number.isNaN(d.getTime())) addNote(body, ctx.say('maquette.ecarts.calcul-le', { date: d.toLocaleDateString(getLocale()) }));
+        }
+        addSectionTitle(body, ctx.say('maquette.ecarts.tolerance'));
+        body.appendChild(createSegmented(TOLERANCES.map(t => ({ value: String(t), label: this.longueur(t) })), String(tol), v => this.choisirTolerance(Number(v))));
+
+        const legende = el('div', 'maquette-legende');
+        const pastille = (rgb: readonly number[], texte: string) => {
+            const item = el('span', 'maquette-legende-item');
+            const p = el('span', 'maquette-pastille');
+            p.style.background = `rgb(${rgb.map(v => Math.round(v)).join(',')})`;
+            item.append(p, document.createTextNode(texte));
+            legende.appendChild(item);
+        };
+        for (const l of LEGENDE_ECARTS) pastille(l.couleur.map(v => v * 255), ctx.say(`maquette.ecarts.legende.${l.cle}`));
+        pastille(COULEUR_SANS_ECART, ctx.say('maquette.ecarts.legende.sans'));
+        body.appendChild(legende);
+
+        const hors = facesHorsTolerance(f, tol);
+        addSectionTitle(body, ctx.say('maquette.ecarts.alertes', { n: hors.length }));
+        if (!hors.length) {
+            addNote(body, ctx.say('maquette.ecarts.aucune', { tolerance: this.longueur(tol) }));
+            return;
+        }
+        const parElement = facesParElement(f, tol);
+        const liste = el('div', 'maquette-ecarts');
+        for (const face of hors.slice(0, ALERTES_MAX)) {
+            const rang = c.modele ? rangElement(c.modele, face.element) : -1;
+            const ligne = el('button', 'maquette-ecart');
+            ligne.type = 'button';
+            const [r, g, b] = couleurEcart(face, tol);
+            const p = el('span', 'maquette-pastille');
+            p.style.background = `rgb(${Math.round(r * 255)},${Math.round(g * 255)},${Math.round(b * 255)})`;
+            const nom = face.nom ?? c.lue.meta.elements[rang]?.nom ?? face.element;
+            const titre = el('span', 'maquette-ecart-titre', `${nom} · ${this.libelleFace(face, parElement.get(face.element)?.length ?? 1)}`);
+            const phrase = el('span', 'maquette-ecart-phrase', this.phraseEcart(face));
+            const texte = el('span', 'maquette-ecart-texte');
+            texte.append(titre, phrase);
+            ligne.append(p, texte);
+            if (rang >= 0) {
+                ligne.addEventListener('click', () => {
+                    this.selectionner(rang, null);
+                    this.allerElement(rang);
+                });
+            } else {
+                ligne.disabled = true;
+            }
+            liste.appendChild(ligne);
+        }
+        body.appendChild(liste);
+        if (hors.length > ALERTES_MAX) addNote(body, ctx.say('maquette.ecarts.et-plus', { n: hors.length - ALERTES_MAX }));
+    }
+
+    // Lignes d'écart de l'élément choisi, une par face contrôlée.
+    private ficheEcarts(body: HTMLElement, c: Chargee, id: string) {
+        const f = this.ecartsLus(c);
+        const faces = f ? facesParElement(f, this.tolerance).get(id) : undefined;
+        if (!faces?.length) return;
+        const ctx = this.ctx;
+        const rang = (x: FaceEcart) => (x.face === '+' ? 0 : x.face === '-' ? 1 : 2);
+        const ordre = [...faces].sort((a, b) => rang(a) - rang(b));
+        for (const face of ordre) {
+            const [r, g, b] = couleurEcart(face, this.tolerance);
+            const t = el('div', 'maquette-ecart-fiche');
+            const p = el('span', 'maquette-pastille');
+            p.style.background = `rgb(${Math.round(r * 255)},${Math.round(g * 255)},${Math.round(b * 255)})`;
+            const texte = el('span', 'maquette-ecart-texte');
+            texte.append(el('span', 'maquette-ecart-titre', this.libelleFace(face, ordre.length)), el('span', 'maquette-ecart-phrase', this.phraseEcart(face)));
+            t.append(p, texte);
+            body.appendChild(t);
+            if (face.p95 !== null && etatAffiche(face, this.tolerance) !== 'deduite') addRow(body, ctx.say('maquette.ecarts.p95'), this.longueur(face.p95));
+            if (face.parts) addRow(body, ctx.say('maquette.ecarts.moins2'), `${nombre(face.parts['2cm'] * 100, 0)}${NBSP}%`);
+            if (face.vue !== null) addRow(body, ctx.say('maquette.ecarts.vue'), `${nombre(face.vue * 100, 0)}${NBSP}%`);
+        }
+    }
+
     private sectionFiche(body: HTMLElement, c: Chargee, sel: number) {
         const ctx = this.ctx;
         const e = c.lue.meta.elements[sel];
@@ -1121,6 +1344,7 @@ class OutilMaquette {
         if (e.niveau !== null && c.lue.meta.niveaux[e.niveau]) addRow(body, ctx.say('maquette.fiche.niveau'), c.lue.meta.niveaux[e.niveau].nom);
         if (e.origine) addRow(body, ctx.say('maquette.fiche.origine'), ctx.say(`maquette.origine.${e.origine}`));
         if (e.tag) addRow(body, ctx.say('maquette.fiche.repere'), e.tag);
+        this.ficheEcarts(body, c, e.id);
         const boutons = el('div', 'maquette-fiche-actions');
         const lien = this.lienMaquette();
         if (lien) {

@@ -1,0 +1,298 @@
+{
+ "format": "artlight.ecarts/1",
+ "unite": "m",
+ "tolerance": 0.02,
+ "calcul": {
+  "le": null,
+  "carreauMur": 0.2,
+  "carreauSol": 0.25,
+  "pointsMin": 30
+ },
+ "faces": [
+  {
+   "element": "20000000000000000000Fn",
+   "nom": "Mur sud",
+   "face": "+",
+   "plan": null,
+   "ecart": 0.004,
+   "medianeSignee": 0.004,
+   "medianeAbsolue": 0.004,
+   "p95": 0.015,
+   "parts": {
+    "2cm": 0.91,
+    "4cm": 0.999,
+    "8cm": 0.999
+   },
+   "points": 5200,
+   "vue": 0.92,
+   "surface": 14.2,
+   "etat": "bon",
+   "alertes": [],
+   "origine": "mesure",
+   "carreaux": null
+  },
+  {
+   "element": "20000000000000000000Fn",
+   "nom": "Mur sud",
+   "face": "-",
+   "plan": null,
+   "ecart": -0.006,
+   "medianeSignee": -0.006,
+   "medianeAbsolue": 0.006,
+   "p95": 0.017,
+   "parts": {
+    "2cm": 0.91,
+    "4cm": 0.999,
+    "8cm": 0.999
+   },
+   "points": 5200,
+   "vue": 0.92,
+   "surface": 14.2,
+   "etat": "bon",
+   "alertes": [],
+   "origine": "mesure",
+   "carreaux": null
+  },
+  {
+   "element": "20000000000000000000Fo",
+   "nom": "Mur nord",
+   "face": "+",
+   "plan": null,
+   "ecart": 0.008,
+   "medianeSignee": 0.008,
+   "medianeAbsolue": 0.008,
+   "p95": 0.019,
+   "parts": {
+    "2cm": 0.91,
+    "4cm": 0.999,
+    "8cm": 0.999
+   },
+   "points": 5200,
+   "vue": 0.92,
+   "surface": 14.2,
+   "etat": "bon",
+   "alertes": [],
+   "origine": "mesure",
+   "carreaux": null
+  },
+  {
+   "element": "20000000000000000000Fo",
+   "nom": "Mur nord",
+   "face": "-",
+   "plan": null,
+   "ecart": 0.012,
+   "medianeSignee": 0.012,
+   "medianeAbsolue": 0.012,
+   "p95": 0.023,
+   "parts": {
+    "2cm": 0.91,
+    "4cm": 0.999,
+    "8cm": 0.999
+   },
+   "points": 5200,
+   "vue": 0.92,
+   "surface": 14.2,
+   "etat": "bon",
+   "alertes": [],
+   "origine": "mesure",
+   "carreaux": null
+  },
+  {
+   "element": "20000000000000000000Fp",
+   "nom": "Mur est",
+   "face": "+",
+   "plan": null,
+   "ecart": -0.05,
+   "medianeSignee": -0.05,
+   "medianeAbsolue": 0.05,
+   "p95": 0.061,
+   "parts": {
+    "2cm": 0.04,
+    "4cm": 0.24,
+    "8cm": 0.999
+   },
+   "points": 5200,
+   "vue": 0.92,
+   "surface": 14.2,
+   "etat": "alerte",
+   "alertes": [
+    "face_en_avant"
+   ],
+   "origine": "mesure",
+   "carreaux": null
+  },
+  {
+   "element": "20000000000000000000Fp",
+   "nom": "Mur est",
+   "face": "-",
+   "plan": null,
+   "ecart": 0.05,
+   "medianeSignee": 0.05,
+   "medianeAbsolue": 0.05,
+   "p95": 0.061,
+   "parts": {
+    "2cm": 0.04,
+    "4cm": 0.24,
+    "8cm": 0.999
+   },
+   "points": 5200,
+   "vue": 0.92,
+   "surface": 14.2,
+   "etat": "alerte",
+   "alertes": [
+    "face_en_retrait"
+   ],
+   "origine": "mesure",
+   "carreaux": null
+  },
+  {
+   "element": "20000000000000000000Fq",
+   "nom": "Mur ouest",
+   "face": "+",
+   "plan": null,
+   "ecart": -0.003,
+   "medianeSignee": -0.003,
+   "medianeAbsolue": 0.003,
+   "p95": 0.014,
+   "parts": {
+    "2cm": 0.91,
+    "4cm": 0.999,
+    "8cm": 0.999
+   },
+   "points": 5200,
+   "vue": 0.92,
+   "surface": 14.2,
+   "etat": "bon",
+   "alertes": [],
+   "origine": "mesure",
+   "carreaux": null
+  },
+  {
+   "element": "20000000000000000000Fq",
+   "nom": "Mur ouest",
+   "face": "-",
+   "plan": null,
+   "ecart": 0.005,
+   "medianeSignee": 0.005,
+   "medianeAbsolue": 0.005,
+   "p95": 0.016,
+   "parts": {
+    "2cm": 0.91,
+    "4cm": 0.999,
+    "8cm": 0.999
+   },
+   "points": 5200,
+   "vue": 0.92,
+   "surface": 14.2,
+   "etat": "bon",
+   "alertes": [],
+   "origine": "mesure",
+   "carreaux": null
+  },
+  {
+   "element": "20000000000000000000Fr",
+   "nom": "Pignon est",
+   "face": "+",
+   "plan": null,
+   "ecart": 0.016,
+   "medianeSignee": 0.016,
+   "medianeAbsolue": 0.016,
+   "p95": 0.027,
+   "parts": {
+    "2cm": 0.91,
+    "4cm": 0.999,
+    "8cm": 0.999
+   },
+   "points": 5200,
+   "vue": 0.92,
+   "surface": 14.2,
+   "etat": "bon",
+   "alertes": [],
+   "origine": "mesure",
+   "carreaux": null
+  },
+  {
+   "element": "20000000000000000000Fs",
+   "nom": "Pignon ouest",
+   "face": "+",
+   "plan": null,
+   "ecart": -0.014,
+   "medianeSignee": -0.014,
+   "medianeAbsolue": 0.014,
+   "p95": 0.025,
+   "parts": {
+    "2cm": 0.91,
+    "4cm": 0.999,
+    "8cm": 0.999
+   },
+   "points": 5200,
+   "vue": 0.92,
+   "surface": 14.2,
+   "etat": "bon",
+   "alertes": [],
+   "origine": "mesure",
+   "carreaux": null
+  },
+  {
+   "element": "20000000000000000000Ft",
+   "nom": "Cloison",
+   "face": "+",
+   "plan": null,
+   "ecart": null,
+   "medianeSignee": 0,
+   "medianeAbsolue": 0,
+   "p95": 0.011,
+   "parts": {
+    "2cm": 0.91,
+    "4cm": 0.999,
+    "8cm": 0.999
+   },
+   "points": 5200,
+   "vue": 0.92,
+   "surface": 14.2,
+   "etat": "deduite",
+   "alertes": [],
+   "origine": "suppose",
+   "carreaux": null
+  },
+  {
+   "element": "20000000000000000000Fm",
+   "nom": "Dallage",
+   "face": "dessus",
+   "plan": null,
+   "ecart": 0.008,
+   "medianeSignee": 0.008,
+   "medianeAbsolue": 0.008,
+   "p95": 0.019,
+   "parts": {
+    "2cm": 0.88,
+    "4cm": 0.999,
+    "8cm": 0.999
+   },
+   "points": 5200,
+   "vue": 0.93,
+   "surface": 43.75,
+   "etat": "bon",
+   "alertes": [],
+   "origine": "mesure",
+   "carreaux": null
+  }
+ ],
+ "synthese": {
+  "faces": {
+   "total": 12,
+   "bon": 9,
+   "alerte": 2,
+   "nonConclu": 0,
+   "deduite": 1
+  },
+  "surfaceVue": 0.922,
+  "dansTolerance": 0.847,
+  "points": {
+   "n": 57200,
+   "moins2cm": 0.749,
+   "moins4cm": 0.861,
+   "moins8cm": 0.999
+  }
+ }
+}

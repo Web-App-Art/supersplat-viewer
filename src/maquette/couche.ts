@@ -40,7 +40,7 @@ import type { ModeleMaquette, P3 } from './modele.ts';
 
 type Affichage = 'aretes' | 'fantome' | 'pleine';
 
-type Couleurs = 'categorie' | 'uniforme' | 'origine';
+type Couleurs = 'categorie' | 'uniforme' | 'origine' | 'ecart';
 
 type Rgb = [number, number, number];
 
@@ -79,6 +79,11 @@ const COULEURS_ORIGINE: Record<string, Rgb> = {
 };
 
 const COULEUR_SANS_ORIGINE = hex('#71717A');
+
+// Par écart (lot B) : un élément que le contrôle au nuage n'a pas jugé
+// (porte, plafond, toiture…) reste sombre, pour que les couleurs des écarts
+// se lisent seules.
+const COULEUR_SANS_ECART = hex('#3F3F46');
 
 const COULEUR_SELECTION = hex('#FACC15');
 
@@ -177,6 +182,9 @@ type Reglages = {
     categoriesMasquees: Set<string>;
     niveauxMasques: Set<number>;
     selection: number | null;            // rang d'élément
+    // Par écart : une couleur sRGB (0 à 255) par rang d'élément, null pour
+    // un élément sans face contrôlée. Calculée par l'outil (ecarts.ts).
+    couleursEcart: (Rgb | null)[] | null;
 };
 
 class CoucheMaquette {
@@ -206,7 +214,8 @@ class CoucheMaquette {
         opacite: 0.25,
         categoriesMasquees: new Set(),
         niveauxMasques: new Set(),
-        selection: null
+        selection: null,
+        couleursEcart: null
     };
 
     private _enabled = false;
@@ -357,6 +366,7 @@ class CoucheMaquette {
     private couleurElement(element: number, categorie: string): Rgb {
         const { couleurs } = this.reglages;
         if (couleurs === 'uniforme') return COULEUR_UNIFORME;
+        if (couleurs === 'ecart') return this.reglages.couleursEcart?.[element] ?? COULEUR_SANS_ECART;
         if (couleurs === 'origine') {
             const o = this.modele.meta.elements[element]?.origine;
             return o ? COULEURS_ORIGINE[o] : COULEUR_SANS_ORIGINE;
@@ -436,5 +446,5 @@ class CoucheMaquette {
     }
 }
 
-export { CATEGORIES_CACHEES, COULEURS_CATEGORIE, COULEURS_ORIGINE, CoucheMaquette, couleurCategorie };
-export type { Affichage, Couleurs };
+export { CATEGORIES_CACHEES, COULEURS_CATEGORIE, COULEURS_ORIGINE, COULEUR_SANS_ECART, CoucheMaquette, couleurCategorie };
+export type { Affichage, Couleurs, Rgb };

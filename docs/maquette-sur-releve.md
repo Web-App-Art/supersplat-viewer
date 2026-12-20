@@ -125,7 +125,8 @@ jamais sur les splats.
 (`public/essai/maison/maquette.glb`, et une copie décalée de 30 cm et tournée de 2°). Partie
 `maquette` de `scripts/recette-outils.mjs` : les trois affichages et le rideau, la fiche d'un
 mur, le recalage par trois points de la copie décalée, la pose rendue à une page hôte d'essai,
-`outils=essentiels`, l'aller vers la maquette. L'essai sur la vraie visite et la vraie maquette
+`outils=essentiels`, l'aller vers la maquette. Partie `ecarts` (lot B) : « Par écart » sur la
+maison au mur est décalé de 5 cm (`public/essai/maison/ecarts.json`). L'essai sur la vraie visite et la vraie maquette
 de JNM se fait sur le Mac de Maxime (§8 de la spec) : l'IFC du client n'en sort pas.
 
 ## 8. Livraison
@@ -181,3 +182,38 @@ de 2° revient, par trois points, à 3 mm et 0,016° de la pose juste (écart du
   dans la liste de la page hôte d'essai (ou par `maquettePose=` en local).
 - **Visée** : l'accroche de la maquette ne vaut que si elle tombe dans le rayon de visée
   (`within`) ; pendant un calage, elle est coupée (le relevé seul répond).
+
+## 10. Lot B : fait, écarts
+
+Fait le 20/12/2026 (TKT-469), même branche. Le fichier `artlight.ecarts/1` est écrit par le
+CRM, qui CONVERTIT le `ecarts_nuage.json` du moteur (le moteur n'est pas modifié). Module
+`src/maquette/ecarts.ts` : COPIE de `@repo/visualisateur-bim/ecarts` du dépôt `artlight`
+(lecture, état affiché, couleurs, synthèse), sans les textes, à tenir en phase. Banc
+`tests/ecarts.test.mjs` (fixture `tests/donnees/ecarts-maison.json`, écrite par le
+convertisseur du CRM à partir d'un rapport de moteur FABRIQUÉ pour la maison : mur est décalé
+de 5 cm, une face en avant et l'autre en retrait). 87 tests du fork passent ; recette
+`RECETTE=ecarts` de `scripts/recette-outils.mjs` 10 sur 10, `RECETTE=maquette` 17 sur 17.
+
+Ce que fait l'outil : « Par écart » apparaît dans Couleur dès que les écarts sont lus (quatre
+choix, deux par ligne) ; il passe d'Arêtes à Fantôme (une maquette lourde reste en arêtes),
+montre la part des surfaces dans la tolérance, la tolérance (1, 2, 3, 5 cm), la légende, et
+la liste des faces hors tolérance (30 au plus), chacune ouvrant la fiche de son élément. La
+fiche porte, par face, la phrase (« La maquette est 5 cm en avant du relevé »), le p95, la
+part à moins de 2 cm et la part vue.
+
+Écarts à ce qui est écrit plus haut :
+
+- **Pas de plan par face** : le moteur n'exporte pas le plan de chaque face, `plan` est nul
+  en v1. La couleur se pose donc PAR ÉLÉMENT, celle de sa face la plus éloignée ; la fiche dit
+  les faces une à une.
+- **Un élément absent du fichier est gris foncé** (« Pas contrôlé ») en mode « Par écart ».
+- **En local**, `maquetteEcarts=<url.json>` donne le fichier (jamais en production, comme
+  `maquette=`). Dans un cadre, l'adresse vient du champ `ecarts` de la liste des maquettes.
+- **La page hôte choisit la couleur** par `artlight:maquette-couleurs`
+  (`{ couleurs: 'ecart' | 'categorie' | 'uniforme' | 'origine' }`) : la page « Sur le relevé »
+  du CRM passe la visite en « Par écart » dans son mode Écarts et revient à « Par catégorie »
+  en le quittant.
+- **Secours « Calculer sur ce poste »** : PAS fait. Il attend qu'un vrai relevé montre un
+  besoin ; les écarts viennent du moteur seul.
+- **Centimètres** : sans « ,0 » pour un nombre rond (« 5 cm », « 1,2 cm »), millimètres sous
+  1 cm.
