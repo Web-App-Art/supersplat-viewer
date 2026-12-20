@@ -1354,6 +1354,14 @@ const maquette = async (browser) => {
         await page.mouse.move(vw / 2 - 150, vh / 2);
         await page.waitForTimeout(900);
         check('maquette : rideau', rideau);
+        // Le rideau passe sous la barre d'outils (retour de Maxime, essai JNM du 20/12/2026).
+        const sousLaBarre = await page.evaluate(() => {
+            const ligne = document.getElementById('maquetteRideau');
+            const barre = document.getElementById('controlsWrap');
+            return !!ligne && !!barre && getComputedStyle(ligne).zIndex === 'auto' &&
+                !!(ligne.compareDocumentPosition(barre) & Node.DOCUMENT_POSITION_FOLLOWING);
+        });
+        check('maquette : rideau sous la barre d\'outils', sousLaBarre);
         await shot(page, 'maquette-03-rideau');
         await cliquerTexte(page, /Rideau/i);
 

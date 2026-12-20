@@ -824,7 +824,9 @@ class OutilMaquette {
             this.rideauPosition = Math.min(0.98, Math.max(0.02, this.rideauPosition + pas));
             this.planRideau();
         });
-        document.getElementById('ui')?.appendChild(ligne);
+        // Sous la barre d'outils et les panneaux : posé avant eux dans #ui (ordre du DOM).
+        const ui = document.getElementById('ui');
+        ui?.insertBefore(ligne, document.getElementById('controlsWrap'));
         this.rideauEl = ligne;
     }
 
