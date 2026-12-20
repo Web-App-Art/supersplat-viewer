@@ -1411,6 +1411,29 @@ const maquette = async (browser) => {
         const barre = await e.page.evaluate(() => [...document.querySelectorAll('#toolDock .dockTool')].filter(b => !b.classList.contains('hidden')).map(b => b.id));
         check('maquette : « essentiels » garde Mesure et Maquette seules parmi les outils', barre.join() === 'measure,maquette,releves,toolUndo,info', barre.join());
         await e.ctx.close();
+
+        // Vue de la visionneuse : une vue d'ensemble (80 m de recul) n'est pas
+        // reprise d'office, « Aller à la vue de la maquette » l'attend ; une
+        // vue rapprochée (5 m) est reprise, sans bouton.
+        const vue = async (vueIfc) => {
+            const v = await open(browser, { width: vw, height: vh, touch: false });
+            await v.page.goto(`${v.page.url()}&maquette=${encodeURIComponent(MAQUETTE_URL)}&maquettePose=${POSE_ID.join(',')}&vueIfc=${vueIfc}`, { waitUntil: 'load' });
+            await v.page.waitForFunction(() => /Arêtes/.test(document.querySelector('#toolShell')?.innerText ?? ''), null, { timeout: 120000 });
+            await v.page.waitForTimeout(2500);
+            return v;
+        };
+        const loin = await vue('60,-60,45;4,3,1');
+        const avant = await loin.page.screenshot();
+        check('maquette : vue d\'ensemble de la visionneuse non reprise, bouton proposé', /Aller à la vue de la maquette/.test(await outilMaquette(loin.page)), oneLine(await outilMaquette(loin.page)).slice(-120));
+        await cliquerTexte(loin.page, /Aller à la vue de la maquette/);
+        await loin.page.waitForTimeout(2500);
+        const apres = await loin.page.screenshot();
+        check('maquette : le bouton mène à la vue et disparaît', !avant.equals(apres) && !/Aller à la vue de la maquette/.test(await outilMaquette(loin.page)));
+        check('maquette : aucune erreur de page (vue de la visionneuse)', loin.errors.length === 0, loin.errors.join(' | '));
+        await loin.ctx.close();
+        const pres = await vue('4,-2,1.6;4,3,1');
+        check('maquette : vue rapprochée de la visionneuse reprise, sans bouton', !/Aller à la vue de la maquette/.test(await outilMaquette(pres.page)));
+        await pres.ctx.close();
     }
 
     // 2. Page hôte : liste des maquettes, calage par trois points d'une pose
