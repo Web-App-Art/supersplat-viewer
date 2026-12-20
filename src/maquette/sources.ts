@@ -2,8 +2,9 @@
 //
 // Une forme, `artlight.maquettes/1`, donnée par la page hôte (`artlight:config`,
 // src/tools/hote.ts) ou lue à `maquettesApi=` avec la session, et un raccourci
-// de développement, `?maquette=<url.glb>&maquettePose=<12 nombres>`, réservé
-// à localhost. Module pur (tests/maquette-sources.test.mjs).
+// de développement, `?maquette=<url.glb>&maquettePose=<12 nombres>` (et
+// `&maquetteEcarts=<url.json>`, lot B), réservé à localhost. Module pur
+// (tests/maquette-sources.test.mjs).
 
 import { lirePose } from './pose.ts';
 import type { Pose } from './pose.ts';
@@ -25,6 +26,7 @@ type MaquetteRecue = {
 type DemandeAdresse = {
     maquette: string | null;    // id, ou URL d'un .glb en local
     pose: Pose | null;          // local seulement
+    ecarts: string | null;      // local seulement : `maquetteEcarts=<url.json>` (lot B)
     api: string | null;
     vueIfc: { position: [number, number, number], cible: [number, number, number] } | null;
     element: string | null;     // GlobalId
@@ -120,6 +122,7 @@ const lireDemandeAdresse = (recherche: string, local: boolean): DemandeAdresse =
     return {
         maquette,
         pose: local && p.has('maquettePose') ? lirePose(p.get('maquettePose')) : null,
+        ecarts: local ? texte(p.get('maquetteEcarts'), 4000) : null,
         api: adresseApi(p.get('maquettesApi')),
         vueIfc: position && cible ? { position, cible } : null,
         element: texte(p.get('element'), 64)

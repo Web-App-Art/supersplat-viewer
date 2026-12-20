@@ -4919,3 +4919,71 @@ $phone-bar: 64px;
     gap: 6px;
     margin-top: 8px;
 }
+
+// Lot B : quatre couleurs au choix, deux par ligne.
+.tool-seg.maquette-choix-grille {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+}
+
+// Lot B : liste des faces hors tolérance et lignes d'écart de la fiche.
+.maquette-ecarts {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: 4px 0;
+}
+
+.maquette-ecart,
+.maquette-ecart-fiche {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 6px 4px;
+    border-radius: 6px;
+    text-align: left;
+    color: $tool-text-strong;
+    font-size: 12px;
+
+    .maquette-pastille {
+        flex: none;
+        margin-top: 3px;
+    }
+}
+
+.maquette-ecart {
+    width: 100%;
+    min-height: 44px;
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+    font: inherit;
+
+    &:hover:not(:disabled) {
+        background: rgba(255, 255, 255, 0.06);
+    }
+
+    &:focus-visible {
+        outline: 2px solid #84cc16;
+    }
+
+    &:disabled {
+        cursor: default;
+        opacity: 0.6;
+    }
+}
+
+.maquette-ecart-texte {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.maquette-ecart-titre {
+    font-weight: 600;
+}
+
+.maquette-ecart-phrase {
+    opacity: 0.8;
+}

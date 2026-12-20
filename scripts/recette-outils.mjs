@@ -1519,7 +1519,92 @@ window.envoyer = d => document.getElementById('v').contentWindow.postMessage(d, 
     }
 };
 
-const QUOI = (process.env.RECETTE ?? 'socle,visee,carnet,zone,coupe,lotf,maquette').split(',');
+// Lot B (TKT-469, RECETTE=ecarts) : la maison et ses écarts au relevé
+// (public/essai/maison/ecarts.json, fabriqué : mur est décalé de 5 cm, une
+// face en avant et l'autre en retrait). « Par écart » colore la maquette,
+// liste les faces hors tolérance, la tolérance se change, un clic sur une
+// face ouvre la fiche avec ses écarts ; la page hôte peut demander l'affichage.
+const ECARTS_URL = `./${SCENE}/ecarts.json`;
+const ecarts = async (browser) => {
+    const vw = 1440, vh = 900;
+    {
+        const { ctx, page, errors } = await open(browser, { width: vw, height: vh, touch: false });
+        await page.goto(`${page.url()}&maquette=${encodeURIComponent(MAQUETTE_URL)}&maquettePose=${POSE_ID.join(',')}&maquetteEcarts=${encodeURIComponent(ECARTS_URL)}`, { waitUntil: 'load' });
+        await page.waitForFunction(() => /Par écart/.test(document.querySelector('#toolShell')?.innerText ?? ''), null, { timeout: 120000 });
+        await page.waitForTimeout(1500);
+        check('écarts : « Par écart » proposé quand les écarts sont lus', true);
+        await cliquerTexte(page, /^Par écart$/);
+        await page.waitForTimeout(900);
+        const t = await outilMaquette(page);
+        check('écarts : synthèse et légende', /des surfaces relevées à moins de 2\s*cm/.test(t) && /Maquette en avant du relevé/.test(t) && /Pas contrôlé/.test(t), oneLine(t).slice(-300));
+        check('écarts : deux faces du mur est hors tolérance à 2 cm', /Hors tolérance \(2\)/i.test(t) && /Mur est/i.test(t) && /5\s*cm en avant/.test(t) && /5\s*cm en retrait/.test(t), oneLine(t).slice(-300));
+        await shot(page, 'ecarts-01-par-ecart');
+        await cliquerTexte(page, /^1\s*cm$/);
+        const t1 = await outilMaquette(page);
+        check('écarts : à 1 cm, cinq faces hors tolérance', /Hors tolérance \(5\)/i.test(t1), oneLine(t1).slice(-200));
+        await cliquerTexte(page, /^5\s*cm$/);
+        const t5 = await outilMaquette(page);
+        check('écarts : à 5 cm, aucune face hors tolérance', /Aucune face hors tolérance à 5\s*cm/i.test(t5), oneLine(t5).slice(-200));
+        await cliquerTexte(page, /^2\s*cm$/);
+        const ok = await page.evaluate(() => {
+            const b = document.querySelector('#toolShell button.maquette-ecart');
+            b?.click();
+            return !!b;
+        });
+        await page.waitForTimeout(1200);
+        const fiche = await outilMaquette(page);
+        check('écarts : un clic sur la face ouvre la fiche du mur est avec ses écarts', ok && /Mur est/.test(fiche) && /95 % des points à moins de/.test(fiche), oneLine(fiche).slice(0, 240));
+        await shot(page, 'ecarts-02-fiche');
+        check('écarts : aucune erreur de page', errors.length === 0, errors.join(' | '));
+        await ctx.close();
+    }
+    {
+        // Page hôte : la liste porte l'adresse des écarts, la page demande « Par écart ».
+        const { ctx, page, errors } = await open(browser, { width: vw, height: vh, touch: false });
+        const viewer = page.url();
+        const liste = {
+            format: 'artlight.maquettes/1',
+            maquettes: [{
+                id: 'm1',
+                titre: 'Maison (essai)',
+                url: new URL(MAQUETTE_URL, BASE).href,
+                pose: POSE_ID,
+                poseValidee: true,
+                lienMaquette: 'http://localhost:3008/affaires/a/maquette/m1',
+                ecarts: new URL(ECARTS_URL, BASE).href,
+                droits: { caler: true, relire: true }
+            }]
+        };
+        await page.route(`${BASE}hote-essai.html`, route => route.fulfill({
+            contentType: 'text/html',
+            body: `<!doctype html><html><body style="margin:0">
+<iframe id="v" src="${viewer}" style="border:0;width:100vw;height:100vh"></iframe>
+<script>
+window.addEventListener('message', (e) => {
+  if (e.source !== document.getElementById('v').contentWindow) return;
+  if (e.data && e.data.type === 'artlight:pret') e.source.postMessage({ type: 'artlight:config', maquettes: ${JSON.stringify(liste)}, ouvrirMaquette: 'm1' }, '*');
+});
+window.envoyer = d => document.getElementById('v').contentWindow.postMessage(d, '*');
+</script></body></html>`
+        }));
+        await page.goto(`${BASE}hote-essai.html`, { waitUntil: 'load' });
+        const frame = page.frames().find(f => f !== page.mainFrame());
+        await frame.waitForFunction(() => /Par écart/.test(document.querySelector('#toolShell')?.innerText ?? ''), null, { timeout: 120000 });
+        await page.evaluate(() => window.envoyer({ type: 'artlight:maquette-couleurs', couleurs: 'ecart' }));
+        await page.waitForTimeout(1200);
+        const t = await frame.evaluate(() => document.querySelector('#toolShell')?.innerText ?? '');
+        check('hôte : la page demande « Par écart », la liste des faces s\'affiche', /Hors tolérance \(2\)/i.test(t), oneLine(t).slice(-200));
+        await page.screenshot({ path: join(OUT, 'ecarts-03-hote.png') });
+        await page.evaluate(() => window.envoyer({ type: 'artlight:maquette-couleurs', couleurs: 'categorie' }));
+        await page.waitForTimeout(900);
+        const t2 = await frame.evaluate(() => document.querySelector('#toolShell')?.innerText ?? '');
+        check('hôte : retour à l\'affichage par catégorie', !/Hors tolérance/i.test(t2), oneLine(t2).slice(0, 160));
+        check('hôte (écarts) : aucune erreur de page', errors.length === 0, errors.join(' | '));
+        await ctx.close();
+    }
+};
+
+const QUOI = (process.env.RECETTE ?? 'socle,visee,carnet,zone,coupe,lotf,maquette,ecarts').split(',');
 const veut = (...noms) => noms.some(n => QUOI.includes(n));
 const browser = await chromium.launch({ args: ARGS });
 try {
@@ -1540,6 +1625,7 @@ try {
     if (veut('coupe')) await coupe(browser);
     if (veut('lotf')) await lotF(browser);
     if (veut('maquette')) await maquette(browser);
+    if (veut('ecarts')) await ecarts(browser);
 } finally {
     await browser.close();
 }

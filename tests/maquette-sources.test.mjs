@@ -27,15 +27,17 @@ test('liste lue, entrées douteuses écartées', () => {
 });
 
 test('adresse de la visite : local et production', () => {
-    const q = '?maquette=http://localhost:4003/m.glb&maquettePose=1,0,0,0,0,1,0,0,0,0,1,0&vueIfc=1,2,3;4,5,6&element=2O2Fr$t4X7Zf8NOew3FLOH';
+    const q = '?maquette=http://localhost:4003/m.glb&maquettePose=1,0,0,0,0,1,0,0,0,0,1,0&vueIfc=1,2,3;4,5,6&element=2O2Fr$t4X7Zf8NOew3FLOH&maquetteEcarts=http://localhost:4003/e.json';
     const local = lireDemandeAdresse(q, true);
     assert.equal(local.maquette, 'http://localhost:4003/m.glb');
     assert.deepEqual(local.pose, POSE);
     assert.deepEqual(local.vueIfc, { position: [1, 2, 3], cible: [4, 5, 6] });
     assert.equal(local.element, '2O2Fr$t4X7Zf8NOew3FLOH');
+    assert.equal(local.ecarts, 'http://localhost:4003/e.json');
     const prod = lireDemandeAdresse(q, false);
     assert.equal(prod.maquette, null, 'un .glb par son adresse : localhost seulement');
     assert.equal(prod.pose, null);
+    assert.equal(prod.ecarts, null, 'des écarts par leur adresse : localhost seulement');
     assert.equal(lireDemandeAdresse('?maquettesApi=https://clients.artlight.fr/api/visites/x/maquettes', false).api,
         'https://clients.artlight.fr/api/visites/x/maquettes');
     assert.equal(lireDemandeAdresse('?maquettesApi=https://ailleurs.example/api', false).api, null);
