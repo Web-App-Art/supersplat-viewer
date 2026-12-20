@@ -211,7 +211,7 @@ class CoucheMaquette {
     private reglages: Reglages = {
         affichage: 'fantome',
         couleurs: 'categorie',
-        opacite: 0.25,
+        opacite: 0.35,
         categoriesMasquees: new Set(),
         niveauxMasques: new Set(),
         selection: null,
