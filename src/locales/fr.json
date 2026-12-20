@@ -1049,6 +1049,7 @@
     "artlight.maquette.erreur": "La maquette n'a pas pu être lue ({raison}).",
     "artlight.maquette.erreur.telechargement": "téléchargement refusé, code {code}",
     "artlight.maquette.reessayer": "Réessayer",
+    "artlight.maquette.aller-vue": "Aller à la vue de la maquette",
     "artlight.maquette.afficher": "Afficher la maquette",
     "artlight.maquette.hint": "Touchez un élément de la maquette pour voir sa fiche.",
     "artlight.maquette.hint-touch": "Touchez un élément de la maquette pour voir sa fiche.",

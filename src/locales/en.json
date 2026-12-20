@@ -1049,6 +1049,7 @@
     "artlight.maquette.erreur": "The model could not be read ({raison}).",
     "artlight.maquette.erreur.telechargement": "download refused, code {code}",
     "artlight.maquette.reessayer": "Try again",
+    "artlight.maquette.aller-vue": "Go to the model view",
     "artlight.maquette.afficher": "Show the model",
     "artlight.maquette.hint": "Click an element of the model to see its details.",
     "artlight.maquette.hint-touch": "Tap an element of the model to see its details.",

@@ -102,6 +102,17 @@ const triple = (p: P3) => p.map(v => fmt(v)).join(',');
 const nombre = (v: number, d: number) => formatNumber(v, d, getLocale());
 const NBSP = '\u00a0';
 
+// Une vue de la visionneuse est « rapprochée » quand l'œil est à moins de
+// 40 % de la diagonale de la maquette de ce qu'il regarde (8 m au moins) :
+// on regardait un endroit. Au-delà, c'est une vue d'ensemble, que la visite
+// ne reprend pas d'office. Tout dans le repère du projet IFC.
+const vueRapprochee = (position: P3, cible: P3, boite: { min: P3, max: P3 }) => {
+    const { min, max } = boite;
+    const diagonale = Math.hypot(max[0] - min[0], max[1] - min[1], max[2] - min[2]);
+    const recul = Math.hypot(position[0] - cible[0], position[1] - cible[1], position[2] - cible[2]);
+    return Number.isFinite(recul) && recul <= Math.max(0.4 * diagonale, 8);
+};
+
 class OutilMaquette {
     private global: Global;
 
@@ -139,6 +150,11 @@ class OutilMaquette {
 
     // Demande de l'adresse (vue, élément) appliquée une fois, au premier chargement.
     private demandeAppliquee = false;
+
+    // Vue d'ensemble reçue de la visionneuse : on ne s'y rend pas d'office
+    // (elle cadre toute la maquette, terrain compris, et éloigne de la
+    // visite) ; le panneau propose d'y aller.
+    private vueEnAttente: { position: P3, cible: P3 } | null = null;
 
     // Point touché de l'élément choisi (monde), pour une remarque.
     private impact: { point: P3, normale: P3 } | null = null;
@@ -411,6 +427,7 @@ class OutilMaquette {
 
     private decharger() {
         this.arreterCalage();
+        this.vueEnAttente = null;
         this.chargee?.couche?.destroy();
         this.chargee = null;
         this.erreur = null;
@@ -845,26 +862,33 @@ class OutilMaquette {
     }
 
     // Demande de l'adresse (venant de la visionneuse BIM) : vue et élément.
+    // Une vue rapprochée (on regardait un endroit précis) est reprise ; sinon
+    // l'élément choisi est cadré ; sinon la caméra reste à la vue de départ
+    // de la visite, et « Aller à la vue de la maquette » attend dans le panneau.
     private appliquerDemande() {
         if (this.demandeAppliquee) return;
         this.demandeAppliquee = true;
         const c = this.chargee;
         const d = this.demande;
         if (!c?.modele) return;
-        if (d.element) {
-            const rang = rangElement(c.modele, d.element);
-            if (rang >= 0) this.selectionner(rang, null);
+        const rang = d.element ? rangElement(c.modele, d.element) : -1;
+        if (rang >= 0) this.selectionner(rang, null);
+        if (d.vueIfc && vueRapprochee(d.vueIfc.position, d.vueIfc.cible, c.lue.meta.boite)) {
+            this.allerVueIfc(d.vueIfc.position, d.vueIfc.cible);
+            return;
         }
-        if (d.vueIfc) {
-            const position = this.versMonde(d.vueIfc.position);
-            const cible = this.versMonde(d.vueIfc.cible);
-            if (position && cible) {
-                this.global.events.fire('equipement:goto', new Vec3(position[0], position[1], position[2]), new Vec3(cible[0], cible[1], cible[2]));
-            }
-        } else if (d.element) {
-            const rang = rangElement(c.modele, d.element);
-            if (rang >= 0) this.allerElement(rang);
+        if (rang >= 0) {
+            this.allerElement(rang);
+            return;
         }
+        if (d.vueIfc) this.vueEnAttente = { position: d.vueIfc.position, cible: d.vueIfc.cible };
+    }
+
+    private allerVueIfc(positionIfc: P3, cibleIfc: P3) {
+        const position = this.versMonde(positionIfc);
+        const cible = this.versMonde(cibleIfc);
+        if (!position || !cible) return;
+        this.global.events.fire('equipement:goto', new Vec3(position[0], position[1], position[2]), new Vec3(cible[0], cible[1], cible[2]));
     }
 
     private prendreCapture(): Promise<string | null> {
@@ -1112,6 +1136,17 @@ class OutilMaquette {
         }
 
         const actions = [];
+        const vue = this.vueEnAttente;
+        if (vue && c.pose && !this.calage) {
+            actions.push({
+                label: ctx.say('maquette.aller-vue'),
+                onClick: () => {
+                    this.vueEnAttente = null;
+                    this.allerVueIfc(vue.position, vue.cible);
+                    this.rafraichir();
+                }
+            });
+        }
         if (this.calage) {
             actions.push({ label: ctx.say('maquette.calage.annuler'), onClick: () => this.arreterCalage() });
         } else if (this.peutCaler) {
