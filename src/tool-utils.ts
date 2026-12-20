@@ -16,7 +16,8 @@ export function isToolActive(state: State): boolean {
         state.flatnessMeasureMode ||
         state.volumeMeasureMode ||
         state.pointMode ||
-        state.sectionMode;
+        state.sectionMode ||
+        state.maquetteMode;
 }
 
 // ARTLIGHT (TKT-242) : ferme l'outil ouvert ; les clics redeviennent de la
@@ -28,6 +29,7 @@ export function closeTools(state: State) {
     state.volumeMeasureMode = false;
     state.pointMode = false;
     state.sectionMode = false;
+    state.maquetteMode = false;
     state.relevesMode = false;
 }
 

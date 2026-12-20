@@ -21,7 +21,8 @@ const TOOL_MODE_EVENTS = [
     'areaMeasureMode:changed',
     'flatnessMeasureMode:changed',
     'pointMode:changed',
-    'sectionMode:changed'
+    'sectionMode:changed',
+    'maquetteMode:changed'
 ];
 
 const canTargetFly = (global: Global) => (

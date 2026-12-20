@@ -21,6 +21,8 @@ export interface ProfileData {
     sTitle: string;             // titres des axes
     tTitle: string;
     fit: { s0: number; s1: number; t0: number; t1: number };
+    // Section de la maquette BIM affichée (TKT-468) : s0, t0, s1, t1 par segment
+    maquette?: number[];
 }
 
 // Fenêtre affichée : centre (m) et échelle horizontale (px CSS par m). La
@@ -68,6 +70,7 @@ export interface ProfileTheme {
     markerText: string;
     measure: string;
     rule: string;               // règle et flèche
+    maquette: string;           // section de la maquette BIM (TKT-468)
     tag: string;                // fond des étiquettes
     font: string;
     scale: number;              // taille des textes et des traits (1 = panneau)
@@ -84,6 +87,7 @@ export const DARK_THEME: ProfileTheme = {
     markerText: '#18181b',
     measure: '#fbbf24',
     rule: '#38bdf8',
+    maquette: '#e879f9',
     tag: 'rgba(0, 0, 0, 0.75)',
     font: '-apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, sans-serif',
     scale: 1
@@ -100,6 +104,7 @@ export const LIGHT_THEME: ProfileTheme = {
     markerText: '#ffffff',
     measure: '#c2410c',
     rule: '#0369a1',
+    maquette: '#a21caf',
     tag: 'rgba(255, 255, 255, 0.9)',
     font: '-apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, sans-serif',
     scale: 2
@@ -438,6 +443,20 @@ export const paintProfile = (ctx: CanvasRenderingContext2D, data: ProfileData, o
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.drawImage(layer, ox, oy);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    // Section de la maquette, par-dessus les points : c'est elle qu'on
+    // compare au relevé.
+    const mq = data.maquette;
+    if (mq?.length) {
+        ctx.strokeStyle = theme.maquette;
+        ctx.lineWidth = 1.5 * f;
+        ctx.beginPath();
+        for (let i = 0; i < mq.length; i += 4) {
+            ctx.moveTo(map.x(mq[i]), map.y(mq[i + 1]));
+            ctx.lineTo(map.x(mq[i + 2]), map.y(mq[i + 3]));
+        }
+        ctx.stroke();
+    }
 
     // A et B
     for (const [p, label] of markers ? [[markers.a, 'A'], [markers.b, 'B']] as const : []) {

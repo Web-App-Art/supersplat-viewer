@@ -17,9 +17,12 @@
 //
 // Usage : node scripts/scene-essai.mjs [dossier]   (défaut public/essai/maison)
 // Écrit scene.ply, settings.json (vue de dehors) et sejour.json (vue depuis
-// le séjour) ; `public/` est ignoré par git.
+// le séjour) ; `public/` est ignoré par git. TKT-468 : y copie aussi la
+// maquette BIM de la maison (maquette.glb, fichier de superposition écrit par
+// le dépôt artlight, tests/donnees/maison-releve.glb), posée sur la scène par
+// la pose identité.
 
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const out = process.argv[2] ?? 'public/essai/maison';
@@ -266,4 +269,5 @@ writeFileSync(join(out, 'terrasse.json'), settings({ position: [-3.0, 7.5, 12.0]
 writeFileSync(join(out, 'tas-1.json'), settings({ position: [7.2, 7.5, 12.5], target: [7.2, 0.3, 6.0], fov: 55 }));
 writeFileSync(join(out, 'tas-2.json'), settings({ position: [13.0, 7.0, 6.5], target: [7.2, 0.3, 6.0], fov: 55 }));
 writeFileSync(join(out, 'tas-3.json'), settings({ position: [3.0, 8.0, 11.5], target: [7.2, 0.3, 6.0], fov: 55 }));
+copyFileSync(new URL('../tests/donnees/maison-releve.glb', import.meta.url), join(out, 'maquette.glb'));
 console.log(`${n} splats, ${(data.byteLength / 1e6).toFixed(1)} Mo -> ${out}/scene.ply`);

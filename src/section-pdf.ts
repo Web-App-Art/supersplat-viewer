@@ -484,10 +484,11 @@ const layerStyles = (doc: PdfDocument, L: DrawingLayers): Record<string, PdfLaye
     [L.dims]: { layer: doc.layer(L.dims), color: '#4d7c0f', width: 0.25, thin: 0.18 },
     [L.measure]: { layer: doc.layer(L.measure), color: '#c2410c', width: 0.25, thin: 0.18 },
     [L.rule]: { layer: doc.layer(L.rule), color: '#0369a1', width: 0.35, thin: 0.18 },
+    [L.maquette]: { layer: doc.layer(L.maquette), color: '#a21caf', width: 0.25, clip: true },
     [L.title]: { layer: doc.layer(L.title), color: INK, width: 0.25 }
 });
 
-const layerOrder = (L: DrawingLayers) => [L.points, L.grid, L.details, L.lines, L.dims, L.measure, L.rule, L.title];
+const layerOrder = (L: DrawingLayers) => [L.points, L.grid, L.details, L.lines, L.maquette, L.dims, L.measure, L.rule, L.title];
 
 interface Context {
     doc: PdfDocument;

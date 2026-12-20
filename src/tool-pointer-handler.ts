@@ -46,6 +46,10 @@ export interface ToolPointerCallbacks {
     restore(state: unknown): void;
     // Nom du geste d'un clic dans la scène (« Point posé » par défaut).
     clickLabel?(): string;
+    // Maquette sur la visite (lot A) : un clic que l'outil prend lui-même
+    // (un élément de la maquette visé), avant de chercher un point du relevé.
+    // Vrai : le clic est pris, aucun point n'est posé.
+    onCanvasTap?(clientX: number, clientY: number): boolean;
 }
 
 // Double-clic (ou double appui) qui ferme une zone : deux clics à moins de
@@ -72,7 +76,8 @@ const UI_SELECTOR = [
     '#controlsWrap .buttonGroup', '#controlsWrap .subBar', '#toolDock', '#timelineContainer',
     '#minimap', '#equipementsPanel', '.tool-panel', '.tool-hint', '#toolShell', '#toolToast',
     '#phoneTop', '#sectionPanel', '#sectionFolder',
-    '#volumePanel', '#measurePanel', '#pointPanel', '#settingsPanel', '#infoPanelContent'
+    '#volumePanel', '#measurePanel', '#pointPanel', '#settingsPanel', '#infoPanelContent',
+    '#maquetteRideau .maquette-rideau-poignee'
 ].join(', ');
 
 // Prise d'un sommet ou d'une poignée : 20 px à la souris, 22 px au doigt
@@ -655,6 +660,7 @@ class ToolPointerHandler {
         const session = this.session;
         const touch = this.global.state.inputMode === 'touch';
         if (x < 0 || x > 1 || y < 0 || y > 1) return;
+        if (this.callbacks.onCanvasTap?.(clientX, clientY)) return;
         const done = this.aim.resolve(this.aimRequest(clientX, clientY, touch)).then((result): void => {
             if (!result || session !== this.session) return;
             const label = this.callbacks.clickLabel?.() ?? getToolContext().say('history.point-added');

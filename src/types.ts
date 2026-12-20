@@ -98,6 +98,7 @@ type State = {
     pointMode: boolean;                         // ARTLIGHT (TKT-225): outil « Point XYZ »
     sectionMode: boolean;                       // ARTLIGHT (TKT-238): outil « Coupe »
     relevesMode: boolean;                       // ARTLIGHT (outils v2, lot C): panneau « Relevés » ouvert
+    maquetteMode: boolean;                      // ARTLIGHT (maquette sur le relevé, TKT-468): outil « Maquette »
     insideBuilding: boolean;                    // ARTLIGHT (TKT-272): caméra dans le volume, modèle intérieur affiché
     speedLevel: number;                         // ARTLIGHT (TKT-241): niveau de vitesse de déplacement, 1 à 5
     fov: number;                                // ARTLIGHT (TKT-271): champ de vision en degrés, sur la plus grande dimension de l'écran

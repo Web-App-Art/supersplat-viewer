@@ -17,9 +17,9 @@ import type { Command } from './history';
 import { getRelevesStore } from './releves-store';
 import type { RelevesStore, StoreSnapshot } from './releves-store';
 
-type ToolMode = 'measureMode' | 'areaMeasureMode' | 'flatnessMeasureMode' | 'volumeMeasureMode' | 'pointMode' | 'sectionMode';
+type ToolMode = 'measureMode' | 'areaMeasureMode' | 'flatnessMeasureMode' | 'volumeMeasureMode' | 'pointMode' | 'sectionMode' | 'maquetteMode';
 
-const TOOL_MODES: readonly ToolMode[] = ['measureMode', 'areaMeasureMode', 'flatnessMeasureMode', 'sectionMode', 'volumeMeasureMode', 'pointMode'];
+const TOOL_MODES: readonly ToolMode[] = ['measureMode', 'areaMeasureMode', 'flatnessMeasureMode', 'sectionMode', 'volumeMeasureMode', 'pointMode', 'maquetteMode'];
 
 // Texte d'un outil : clé `artlight.<key>`, {nom} remplacé par params.nom.
 // Au doigt, la variante `<key>-touch` est prise si elle existe : plus aucun
@@ -498,7 +498,7 @@ const initToolContext = (global: Global): ToolContext => {
 
     const ui = document.getElementById('ui') ?? document.body;
     const isTouch = () => global.state.inputMode === 'touch';
-    const toolAllowed = (mode: ToolMode) => global.config.tools !== 'essential' || mode === 'measureMode';
+    const toolAllowed = (mode: ToolMode) => global.config.tools !== 'essential' || mode === 'measureMode' || mode === 'maquetteMode';
     const history = new History();
     const hint = new ToolHint(ui, isTouch);
     const shell = new ToolShell(ui, () => closeTools(global.state));

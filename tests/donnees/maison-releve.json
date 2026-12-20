@@ -1,0 +1,173 @@
+{
+  "format": "artlight.superposition/1",
+  "unite": "m",
+  "origine": [
+    0,
+    0,
+    1.95
+  ],
+  "boite": {
+    "min": [
+      -4.65,
+      -3.6500000000000004,
+      -0.2
+    ],
+    "max": [
+      4.65,
+      3.6500000000000004,
+      4.1000000000000005
+    ]
+  },
+  "elements": [
+    {
+      "id": "20000000000000000000G2",
+      "tag": null,
+      "classe": "IFCDOOR",
+      "nom": "Porte d'entrée",
+      "niveau": 0,
+      "categorie": "portes",
+      "origine": "mesure"
+    },
+    {
+      "id": "20000000000000000000Fm",
+      "tag": "D1",
+      "classe": "IFCSLAB",
+      "nom": "Dallage",
+      "niveau": 0,
+      "categorie": "dalles",
+      "origine": "mesure"
+    },
+    {
+      "id": "20000000000000000000G6",
+      "tag": null,
+      "classe": "IFCCOVERING",
+      "nom": "Plafond du séjour",
+      "niveau": 0,
+      "categorie": "revetements",
+      "origine": "mesure"
+    },
+    {
+      "id": "20000000000000000000G7",
+      "tag": null,
+      "classe": "IFCROOF",
+      "nom": "Toiture",
+      "niveau": 0,
+      "categorie": "toitures",
+      "origine": "deduit"
+    },
+    {
+      "id": "20000000000000000000Fn",
+      "tag": "M1",
+      "classe": "IFCWALL",
+      "nom": "Mur sud",
+      "niveau": 0,
+      "categorie": "murs",
+      "origine": "mesure"
+    },
+    {
+      "id": "20000000000000000000Fo",
+      "tag": "M2",
+      "classe": "IFCWALL",
+      "nom": "Mur nord",
+      "niveau": 0,
+      "categorie": "murs",
+      "origine": "mesure"
+    },
+    {
+      "id": "20000000000000000000Fp",
+      "tag": "M3",
+      "classe": "IFCWALL",
+      "nom": "Mur est",
+      "niveau": 0,
+      "categorie": "murs",
+      "origine": "mesure"
+    },
+    {
+      "id": "20000000000000000000Fq",
+      "tag": "M4",
+      "classe": "IFCWALL",
+      "nom": "Mur ouest",
+      "niveau": 0,
+      "categorie": "murs",
+      "origine": "mesure"
+    },
+    {
+      "id": "20000000000000000000Fr",
+      "tag": "M5",
+      "classe": "IFCWALL",
+      "nom": "Pignon est",
+      "niveau": 0,
+      "categorie": "murs",
+      "origine": "mesure"
+    },
+    {
+      "id": "20000000000000000000Fs",
+      "tag": "M6",
+      "classe": "IFCWALL",
+      "nom": "Pignon ouest",
+      "niveau": 0,
+      "categorie": "murs",
+      "origine": "mesure"
+    },
+    {
+      "id": "20000000000000000000Ft",
+      "tag": "C1",
+      "classe": "IFCWALL",
+      "nom": "Cloison",
+      "niveau": 0,
+      "categorie": "murs",
+      "origine": "suppose"
+    },
+    {
+      "id": "20000000000000000000G3",
+      "tag": null,
+      "classe": "IFCWINDOW",
+      "nom": "Fenêtre sud",
+      "niveau": 0,
+      "categorie": "fenetres",
+      "origine": "deduit"
+    },
+    {
+      "id": "20000000000000000000G4",
+      "tag": null,
+      "classe": "IFCWINDOW",
+      "nom": "Fenêtre nord",
+      "niveau": 0,
+      "categorie": "fenetres",
+      "origine": "deduit"
+    },
+    {
+      "id": "20000000000000000000G5",
+      "tag": null,
+      "classe": "IFCWINDOW",
+      "nom": "Fenêtre est",
+      "niveau": 0,
+      "categorie": "fenetres",
+      "origine": "deduit"
+    }
+  ],
+  "niveaux": [
+    {
+      "nom": "Rez-de-chaussée",
+      "sol": 0
+    }
+  ],
+  "georef": {
+    "crs": "EPSG:2154",
+    "datumVertical": "NGF-IGN69",
+    "est": 950000,
+    "nord": 6230000,
+    "hauteur": 12.5,
+    "abscisseX": 1,
+    "ordonneeX": 0,
+    "echelle": 1
+  },
+  "empreinteRepere": "1ee7d19b8a45f181",
+  "source": {
+    "rang": 1,
+    "octetsIfc": 13896,
+    "moteur": "3.6.2"
+  },
+  "retirees": [],
+  "triangles": 260
+}
