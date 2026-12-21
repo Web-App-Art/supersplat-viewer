@@ -6,7 +6,7 @@
 // d'avion pour un extérieur. Calculé une fois ici, lu par le visualisateur.
 //
 //   node scripts/scene-map.mjs propose <project.json> [id scène] [--lod n] [--force] [--surface-min m²]
-//                                       [--type auto|interieur|exterieur|mixte] [--sans-vignettes]
+//                                       [--type auto|interieur|exterieur|mixte] [--sans-vignettes] [--sans-pile]
 //   node scripts/scene-map.mjs build   <project.json> [id scène] [--lod n]
 //
 // 1. « propose » détecte les niveaux et écrit, dans le dossier map/ à côté du
@@ -23,6 +23,14 @@
 //    jamais de vue d'avion ; mixte : les deux). Un niveau gardé mais douteux
 //    porte « doute ». Les noms proposés partent du rez-de-chaussée.
 //    La vue d'avion est toujours proposée, gardée selon la même décision.
+//    PILE (CRM, 11/12/2026) : une vue de dessus tous les 25 cm (sol − 0,2 à
+//    sol + 1,8, comme une photo de niveau) sur toute la hauteur du bâtiment,
+//    même cadre pour toutes, dans controle/pile/h<cm>.webp, listée dans
+//    propose.json (« pile »). Le CRM s'en sert pour faire régler la hauteur
+//    d'un niveau au curseur, image par image, sans relancer de machine.
+//    --sans-pile la saute.
+//    Un niveau dont le CRM a changé le sol porte « recalerEmprise » : build
+//    recalcule alors son emprise (bounds) à la nouvelle hauteur.
 // 2. « build » rend, pour chaque entrée gardée, <id>.webp (photo vue de dessus)
 //    et <id>-murs.png (carte des murs, sauf vue d'avion), contrôle le recalage
 //    photo / murs, complète la planche et écrit le bloc « map » de la scène dans
@@ -50,7 +58,7 @@ import { dirname, join, relative, resolve } from 'path';
 import { deflateSync } from 'zlib';
 
 import { spliceMapBlock } from './project-json.mjs';
-import { decideLevels, DEFAULT_RULES, detectLevels, levelBounds as boundsOf, levelNames, percentiles, readSplatsPly, SCENE_TYPES } from './scene-map-niveaux.mjs';
+import { decideLevels, DEFAULT_RULES, detectLevels, fichierPile, hauteursPile, levelBounds as boundsOf, levelNames, percentiles, readSplatsPly, SCENE_TYPES } from './scene-map-niveaux.mjs';
 import { runSplatTransform } from './splat-transform-cli.mjs';
 
 // Fonds de carte.
@@ -65,6 +73,10 @@ const WALL_SLICE = 0.1;
 const WALL_FULL = 0.6;                  // part occupée qui donne un mur plein
 const CAMERA_DISTANCE = 2000;           // caméra quasi orthographique (champ étroit)
 const THUMB_SIDE = 420;                 // vignettes de la planche
+const PILE_PAS = 0.25;                  // pile de vues de dessus : une tous les 25 cm…
+const PILE_COTE = 1024;                 // …de 1 024 px de côté au plus…
+const PILE_MAX = 80;                    // …80 images au plus (le pas double au-delà)
+const PILE_LOD = 1;                     // LOD de la pile : un de plus que la carte (plus grossier)
 const SIDE_MAX = 1400;                  // vues de côté
 const CHECK_SHIFT = 1.5;                // recalage cherché à ± 1,5 m
 const CHECK_TOLERANCE = 0.1;            // au-delà de 10 cm : recalage douteux
@@ -87,7 +99,7 @@ const seconds = t0 => (Date.now() - t0) / 1000;
 // --- arguments ---------------------------------------------------------------
 
 const args = process.argv.slice(2);
-const opts = { lod: 1, force: false, rules: {}, thumbs: true, type: 'auto' };
+const opts = { lod: 1, force: false, rules: {}, thumbs: true, pile: true, type: 'auto' };
 const positional = [];
 for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -95,13 +107,14 @@ for (let i = 0; i < args.length; i++) {
     else if (a === '--force') opts.force = true;
     else if (a === '--surface-min') opts.rules.minArea = Number(args[++i]);
     else if (a === '--sans-vignettes') opts.thumbs = false;
+    else if (a === '--sans-pile') opts.pile = false;
     else if (a === '--type') opts.type = args[++i];
     else if (a.startsWith('--')) fail(`option inconnue ${a}`);
     else positional.push(a);
 }
 const [step, projectArg, sceneArg] = positional;
 if (!['propose', 'build'].includes(step) || !projectArg) {
-    fail('usage : node scripts/scene-map.mjs propose|build <project.json> [id scène] [--lod n] [--force] [--surface-min m²] [--type auto|interieur|exterieur|mixte] [--sans-vignettes]');
+    fail('usage : node scripts/scene-map.mjs propose|build <project.json> [id scène] [--lod n] [--force] [--surface-min m²] [--type auto|interieur|exterieur|mixte] [--sans-vignettes] [--sans-pile]');
 }
 if (!Number.isInteger(opts.lod) || opts.lod < 0) fail('--lod attend un entier positif');
 if (!SCENE_TYPES.includes(opts.type)) fail(`--type attend ${SCENE_TYPES.join(', ')}`);
@@ -273,7 +286,7 @@ const footprint = (s, { bounds, floor, cut, cell }) => {
 // mêmes résultats avec les tuiles) : on rend donc en tuiles
 // de 640 px au plus, depuis la tranche exportée une fois en PLY, et une tuile
 // nettement moins couverte que l'emprise des splats est recoupée en quatre.
-const renderTop = ({ bounds, floor, cut, px, out, lod = opts.lod, splats = null }) => {
+const renderTop = ({ bounds, floor, cut, px, out, lod = opts.lod, splats = null, single = false }) => {
     const [e0, , , n1] = bounds;
     const width = Math.round((bounds[2] - e0) / px), height = Math.round((n1 - bounds[1]) / px);
     const box = cut === null ? [] : ['-B', `-1e4,${round(floor - 0.2, 3)},-1e4,1e4,${round(floor + cut, 3)},1e4`];
@@ -292,8 +305,10 @@ const renderTop = ({ bounds, floor, cut, px, out, lod = opts.lod, splats = null 
             '--background', '0,0,0,0'
         ]);
     };
-    // vignette d'une seule tuile : rendue telle quelle, sans contrôle ni cwebp
-    if (!splats && width <= TILE && height <= TILE) {
+    // vignette d'une seule tuile : rendue telle quelle, sans contrôle ni cwebp ;
+    // la pile aussi, d'une passe jusqu'à 1 024 px (splat-transform 3.10.0 ne perd
+    // plus de splats au-delà de 800 px, cf. ci-dessus)
+    if (!splats && (single || (width <= TILE && height <= TILE))) {
         view([...lodArgs(lod).args, contentPath, ...box], 0, 0, width, height, out);
         return { width, height, tiles: 1, split: 0, seconds: round(seconds(t0), 1) };
     }
@@ -620,6 +635,36 @@ l'entrée du niveau de <code>levels.json</code> et relancer l'étape build. Les 
 
 // --- étape « propose » --------------------------------------------------------
 
+const writePile = (s, entries) => {
+    const t0 = Date.now();
+    const sols = entries.filter(l => l.kind !== 'avion' && Number.isFinite(l.floor)).map(l => l.floor);
+    const [p1, p99] = percentiles(s.H, [1, 99]);
+    const bas = Math.min(p1, ...sols.map(f => f - 1)), haut = Math.max(p99 - 1, ...sols.map(f => f + 1));
+    const { pas, hauteurs } = hauteursPile(bas, haut, PILE_PAS, PILE_MAX);
+    if (!hauteurs.length) return null;
+    // un cadre pour toutes : l'union des emprises des niveaux, la vue d'avion à défaut
+    const niveaux = entries.filter(l => l.kind !== 'avion');
+    const source = niveaux.length ? niveaux : entries;
+    const bounds = [
+        round(Math.min(...source.map(l => l.bounds[0])), 3), round(Math.min(...source.map(l => l.bounds[1])), 3),
+        round(Math.max(...source.map(l => l.bounds[2])), 3), round(Math.max(...source.map(l => l.bounds[3])), 3)
+    ];
+    const px = Math.max(bounds[2] - bounds[0], bounds[3] - bounds[1]) / PILE_COTE;
+    const dossier = join(controlDir, 'pile');
+    rmSync(dossier, { recursive: true, force: true });
+    mkdirSync(dossier, { recursive: true });
+    const images = [];
+    let width = 0, height = 0;
+    for (const h of hauteurs) {
+        const file = fichierPile(h);
+        const r = renderTop({ bounds, floor: h, cut: DEFAULT_CUT, px, out: join(dossier, file), lod: opts.lod + PILE_LOD, single: true });
+        width = r.width; height = r.height;
+        images.push({ h, file: `pile/${file}` });
+    }
+    console.log(`pile : ${images.length} vues de dessus de ${fmt(hauteurs[0])} à ${fmt(hauteurs[hauteurs.length - 1])} m (pas ${fmt(pas)} m), ${width} × ${height} px, en ${fmt(seconds(t0), 1)} s`);
+    return { pas, coupe: DEFAULT_CUT, bounds, largeur: width, hauteur: height, images, secondes: round(seconds(t0), 1) };
+};
+
 const propose = () => {
     if (existsSync(levelsPath) && !opts.force) {
         fail(`${relative(process.cwd(), levelsPath)} existe déjà (peut-être édité) : --force pour le remplacer`);
@@ -682,6 +727,7 @@ const propose = () => {
         console.log(`vignette ${l.id} : ${r.width} × ${r.height} px en ${fmt(r.seconds, 1)} s`);
         thumbs[l.id] = file;
     }
+    const pile = opts.pile ? writePile(s, entries) : null;
     writeFileSync(proposePath, `${JSON.stringify({
         scene: scene.name ?? scene.id,
         projectArg: [relative(process.cwd(), projectPath), sceneArg].filter(Boolean).join(' '),
@@ -692,7 +738,8 @@ const propose = () => {
         type: decision.type,
         typeImpose: opts.type !== 'auto',
         sides,
-        thumbs
+        thumbs,
+        ...(pile ? { pile } : {})
     }, null, 2)}\n`);
     writeFileSync(join(controlDir, 'histogramme.json'), `${JSON.stringify(detection.histogram)}\n`);
     writeControl();
@@ -750,6 +797,10 @@ const build = () => {
         }
     }
     const s = loadSplats();
+    // sol changé par le CRM (curseur de la pile) : emprise recalculée à la nouvelle hauteur
+    for (const l of kept) {
+        if (l.recalerEmprise && l.kind !== 'avion' && l.cut !== null) l.bounds = levelBounds(s, l.floor);
+    }
     const settingsPath = scene.settings ? resolve(projectDir, scene.settings) : null;
     const settings = settingsPath && existsSync(settingsPath) ? JSON.parse(readFileSync(settingsPath, 'utf-8')) : {};
     const georeferenced = Number(settings.coordinates?.epsg) > 0;
